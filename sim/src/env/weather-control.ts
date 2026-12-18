@@ -11,6 +11,7 @@ import {
   sampleField,
   type WeatherPlan,
 } from './weather-field';
+import { isPreset, presetDay } from './weather-presets';
 import {
   FIRST_DATE,
   isDay,
@@ -23,6 +24,8 @@ import {
 export type WeatherChoice =
   /** No weather: the bluebird default day. */
   | { mode: 'clear' }
+  /** A hand-picked synthetic day (a preset, `weather-presets.ts`): no network. */
+  | { mode: 'preset'; preset: string }
   /** Today, now, as it is (Open-Meteo's forecast for the current hour). */
   | { mode: 'live' }
   /** A day in the past, at whatever time the clock says. */
@@ -37,8 +40,10 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** A choice from storage or the network, or null if it isn't one. */
 export function sanitizeChoice(x: unknown): WeatherChoice | null {
-  const c = x as { mode?: unknown; date?: unknown } | null;
+  const c = x as { mode?: unknown; date?: unknown; preset?: unknown } | null;
   if (c?.mode === 'clear' || c?.mode === 'live') return { mode: c.mode };
+  if (c?.mode === 'preset' && typeof c.preset === 'string' && isPreset(c.preset))
+    return { mode: 'preset', preset: c.preset };
   if (c?.mode === 'past' && typeof c.date === 'string' && DATE.test(c.date) && c.date >= FIRST_DATE)
     return { mode: 'past', date: c.date };
   return null;
@@ -146,6 +151,16 @@ export class WeatherState {
     if (choice.mode === 'clear') {
       this.request++;
       this.setDay(this.host.defaultDate, null, 'off');
+      return;
+    }
+    if (choice.mode === 'preset') {
+      // Synthetic: built on the spot from the resort's plan, no network, the bluebird date
+      // (so the sun and the time of day stay where they are).
+      this.request++;
+      const date = this.host.defaultDate;
+      const day = presetDay(choice.preset, this.host.plan, date);
+      this.host.setDate(date, this.offsetOn(date));
+      this.setDay(date, day, 'ready');
       return;
     }
     let date: string;

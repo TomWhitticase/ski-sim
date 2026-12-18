@@ -3242,14 +3242,161 @@ body.touch .map-places {
   gap: 18px;
 }
 
-.weather-when {
+/* Preset chips: Clear, the set scenes, Live, Pick a day. */
+.weather-chips {
   display: flex;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.weather-chip {
+  padding: 7px 12px;
+  border: 1px solid var(--hair);
+  border-radius: var(--r-chip);
+  background: var(--sub);
+  color: var(--fg);
+  font: 500 12.5px var(--font-ui);
+  cursor: pointer;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
+}
+
+.weather-chip:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.weather-chip.selected {
+  background: var(--sel-bg);
+  border-color: var(--sel-bg);
+  color: var(--sel-fg);
+}
+
+.weather-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.weather-timerow {
+  display: flex;
 }
 
 .weather-input {
   flex: none;
   font-family: var(--font-mono);
+}
+
+/* The calendar: a month of days, each shaded by cloud with a bar for what fell. */
+.weather-calendar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cal-title {
+  flex: 1;
+  text-align: center;
+  font: 600 13px var(--font-ui);
+}
+
+.cal-nav {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--hair);
+  border-radius: var(--r-chip);
+  background: var(--sub);
+  color: var(--fg);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.cal-nav:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.cal-nav:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 3px;
+  font: 500 10px var(--font-mono);
+  color: var(--muted);
+  text-align: center;
+}
+
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 3px;
+}
+
+.cal-cell {
+  position: relative;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 1px solid var(--hair);
+  border-radius: var(--r-chip);
+  background: color-mix(in srgb, #6b7380 calc(var(--cloud, 0) * 100%), #4aa3e0);
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.cal-cell.snow {
+  --tint: #eef4fb;
+}
+
+.cal-cell.rain {
+  --tint: #1c4f8a;
+}
+
+.cal-cell:hover:not(:disabled) {
+  outline: 2px solid color-mix(in srgb, var(--fg) 55%, transparent);
+  outline-offset: -2px;
+}
+
+.cal-cell.selected {
+  outline: 2px solid var(--fg);
+  outline-offset: -2px;
+}
+
+.cal-cell:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.cal-blank {
+  border: none;
+  background: none;
+}
+
+.cal-fall {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(var(--fall, 0) * 85%);
+  background: var(--tint, #e4edf8);
+}
+
+.cal-day {
+  position: absolute;
+  left: 3px;
+  top: 2px;
+  font: 500 10px var(--font-mono);
+  color: rgba(255, 255, 255, 0.95);
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.25);
 }
 
 .weather-summary {
