@@ -263,7 +263,7 @@ function stepOnce(
   const g = type.ground;
 
   // Cyclic: an attitude; hands off it levels and brakes toward a hover.
-  let targetPitch = -input.cyclicY * 0.35;
+  let targetPitch = -input.cyclicY * 0.36;
   let targetBank = input.cyclicX * 0.42;
   if (Math.abs(input.cyclicX) < 0.03 && Math.abs(input.cyclicY) < 0.03) {
     targetPitch = clamp(0.035 * v.dot(FH), -0.2, 0.2);
