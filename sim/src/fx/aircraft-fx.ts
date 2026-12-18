@@ -351,7 +351,7 @@ export class AircraftFx {
     const at = root.position;
     const h = ground.height(at.x, at.z);
     const surface = ground.surface(at.x, at.z);
-    let rate = 0;
+    let rate: number;
     let burst = 0;
     const t = s.type;
     if (t.kind === 'heli') {
