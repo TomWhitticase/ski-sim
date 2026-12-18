@@ -45,18 +45,45 @@ export function formatRate(rate: number): string {
   return rate === 0 ? 'Paused' : rate === 1 ? 'Real time' : `×${rate}`;
 }
 
-export function loadTime(storage: Pick<Storage, 'getItem'>, fallbackSeconds: number): TimeOfDay {
+export function loadTime(
+  storage: Pick<Storage, 'getItem'>,
+  fallbackSeconds: number,
+  /** Rate for a fresh player (nothing saved): paused by default. */
+  fallbackRate = 0,
+): TimeOfDay {
   try {
     const raw = JSON.parse(storage.getItem(TIME_KEY) ?? 'null') as {
       seconds?: unknown;
       rate?: unknown;
     } | null;
     const seconds = Number.isFinite(raw?.seconds) ? (raw!.seconds as number) : fallbackSeconds;
-    const rate = TIME_RATES.includes(raw?.rate as never) ? (raw!.rate as number) : 1;
+    const rate = TIME_RATES.includes(raw?.rate as never) ? (raw!.rate as number) : fallbackRate;
     return new TimeOfDay(seconds, rate);
   } catch {
-    return new TimeOfDay(fallbackSeconds);
+    return new TimeOfDay(fallbackSeconds, fallbackRate);
   }
+}
+
+/** The smallest time-of-day difference worth snapping a guest's clock to the host's (s). */
+export const TIME_SNAP = 1;
+
+/**
+ * A guest's clock reconciled with the host's shared clock. The guest always adopts the
+ * host's rate and jumps to its time whenever they differ by more than a small deadband,
+ * so everyone shares one time of day however fast the clock runs (the old tolerance scaled
+ * with the rate, so at ×600 a guest could sit 10 min out of step). Pure, so it's tested.
+ */
+export function followTime(
+  localSeconds: number,
+  localRate: number,
+  hostSeconds: number,
+  hostRate: number,
+): { seconds: number; rate: number; changed: boolean } {
+  let d = (hostSeconds - localSeconds) % DAY_SECONDS;
+  if (d > DAY_SECONDS / 2) d -= DAY_SECONDS;
+  if (d < -DAY_SECONDS / 2) d += DAY_SECONDS;
+  const changed = Math.abs(d) > TIME_SNAP || localRate !== hostRate;
+  return { seconds: wrap(hostSeconds), rate: hostRate, changed };
 }
 
 export function saveTime(storage: Pick<Storage, 'setItem'>, clock: TimeOfDay): void {
