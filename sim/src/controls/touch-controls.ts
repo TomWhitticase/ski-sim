@@ -291,14 +291,14 @@ export class TouchControls {
         id: 'turn-right',
         label: 'Right',
         icon: ICONS.turnRight,
-        hold: 'KeyE',
+        hold: 'KeyD',
         when: (st) => st.mode === 'heli',
       },
       {
         id: 'turn-left',
         label: 'Left',
         icon: ICONS.turnLeft,
-        hold: 'KeyQ',
+        hold: 'KeyA',
         when: (st) => st.mode === 'heli',
       },
       {

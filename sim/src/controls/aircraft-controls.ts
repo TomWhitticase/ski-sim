@@ -5,6 +5,7 @@ import type { Pose } from '../nav/pose';
 import {
   type AircraftParts,
   animateAircraft,
+  type ControlDeflection,
   createAircraft,
   setGlassTint,
   viewBlocked,
@@ -95,10 +96,11 @@ const AXIS = new Vector3();
  * (`plane-physics.ts`, `heli-physics.ts`), the model with its pilot (a seated `SkierModel`,
  * skis stowed), the chase and cockpit cameras, collisions, crashes and their reset.
  *
- * Plane: W / S power (S at idle on the ground: reverse), mouse (or the arrow keys) is the
- * stick (pitch and roll, centring when you let go), A / D roll (and steer on the ground),
- * Q / E rudder, X flaps, Space brakes. Helicopter: W / S collective (climb / descend;
- * neither holds the height), mouse or the arrows the cyclic, A / D sideways, Q / E pedals.
+ * Laid out like GTA's: plane W / S power (S at idle on the ground: reverse), mouse (or
+ * the arrow keys) the stick (pitch and roll, centring when you let go), A / D the rudder
+ * (steering on the ground; flying, it banks into the turn by itself), Q / E roll, X flaps,
+ * Space brakes. Helicopter: W / S collective (climb / descend; neither holds the height),
+ * mouse or the arrows the cyclic, A / D pedals (turn), Q / E sideways.
  * Its key always gets you out: stopped, beside it (it stays parked); rolling, onto your skis
  * at its speed (it brakes to a stop and stays parked there); in the air, a skydive.
  */
@@ -146,6 +148,7 @@ export class AircraftControls {
   /** The pilot's-eye parts (gauges, moving controls, gloves); browser only. */
   private readonly cockpit: Cockpit | null;
   private readonly inputs = { stickX: 0, stickY: 0, pedal: 0 };
+  private readonly deflected: ControlDeflection = { roll: 0, pitch: 0, yaw: 0, flaps: 0 };
   private readonly gauges: CockpitState = {
     airspeed: 0,
     altitude: 0,
@@ -420,6 +423,9 @@ export class AircraftControls {
       s.crashed = null;
       s.onGround = !airborne;
       s.flaps = this.flapSetting;
+      s.strut = 0;
+      s.strutRate = 0;
+      s.gearNormal.set(0, 0, 0); // read back from the attitude it's put down with
       s.rpm = running || airborne ? 0.8 : 0;
       const t = this.type as PlaneType;
       if (s.onGround) {
@@ -531,6 +537,7 @@ export class AircraftControls {
       }
       this.time += dt;
       this.root.position.copy(this.position);
+      this.root.position.y += this.strut;
       this.orientation(this.root.quaternion);
       animateAircraft(this.parts, this.type, this.rpm, this.time, dt, true);
       if (this.abandonedFor > ABANDONED_FOR || state.crash > 0 || state.onGround) this.stow();
@@ -569,12 +576,13 @@ export class AircraftControls {
       }
       this.prev.copy(state.position);
       this.root.position.copy(this.position);
+      this.root.position.y += this.strut;
       this.orientation(this.root.quaternion);
     }
     if (this.plane) this.plane.rpm = Math.max(0, this.plane.rpm - 0.25 * dt);
     else this.heli!.rotor = Math.max(0, this.heli!.rotor - 0.12 * dt);
     this.time += dt;
-    animateAircraft(this.parts, this.type, this.rpm, this.time, dt, false);
+    animateAircraft(this.parts, this.type, this.rpm, this.time, dt, false, this.deflection);
   }
 
   update(dt: number, input: Input): void {
@@ -624,9 +632,12 @@ export class AircraftControls {
     const arrowsY = (input.down('ArrowDown') ? 1 : 0) - (input.down('ArrowUp') ? 1 : 0);
     this.keysX = keyStick(this.keysX, arrowsX, dt);
     this.keysY = keyStick(this.keysY, arrowsY, dt);
-    const side = clamp1(this.stickX + this.keysX - input.turn);
+    // GTA's layout: A / D the rudder (pedals; steering on the ground), Q / E roll (the
+    // helicopter's sideways), the mouse, the arrows or the touch stick the stick itself.
+    const rollKeys = (input.down('KeyE') ? 1 : 0) - (input.down('KeyQ') ? 1 : 0);
+    const side = clamp1(this.stickX + this.keysX + input.stickX + rollKeys);
     const back = clamp1(this.stickY + this.keysY - input.stickY);
-    const pedal = (input.down('KeyE') ? 1 : 0) - (input.down('KeyQ') ? 1 : 0);
+    const pedal = (input.down('KeyD') ? 1 : 0) - (input.down('KeyA') ? 1 : 0);
     this.inputs.stickX = side;
     this.inputs.stickY = back;
     this.inputs.pedal = pedal;
@@ -766,12 +777,29 @@ export class AircraftControls {
     this.cockpit.update(dt, g);
   }
 
+  /** What the controls are doing (stick, pedals, flaps), to move the surfaces on the model. */
+  get deflection(): ControlDeflection {
+    const d = this.deflected;
+    const riding = this.status === 'riding';
+    d.roll = riding ? this.inputs.stickX : 0;
+    d.pitch = riding ? this.inputs.stickY : 0;
+    d.yaw = riding ? this.inputs.pedal : 0;
+    d.flaps = this.flaps;
+    return d;
+  }
+
+  /** The gear's springs (m: the airframe above its static height on the wheels). */
+  get strut(): number {
+    return this.plane?.strut ?? 0;
+  }
+
   /** Model, pilot and camera for this frame. */
   private updateView(dt: number): void {
     const root = this.parts.root;
     root.position.copy(this.position);
+    root.position.y += this.strut;
     this.orientation(root.quaternion);
-    animateAircraft(this.parts, this.type, this.rpm, this.time, dt, true);
+    animateAircraft(this.parts, this.type, this.rpm, this.time, dt, true, this.deflection);
     this.pilot.apply(this.stance, UP);
     root.updateMatrixWorld(true);
     if (this.status !== 'riding') return;

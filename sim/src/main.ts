@@ -2097,9 +2097,10 @@ async function main(): Promise<void> {
         key = 'KeyU';
         text = 'jump out (skydive)';
       } else if (mode === 'plane' && ctl.onGround && ctl.speed < 3 && !tap) {
-        text = 'W power · pull back (mouse down) to lift off · X flaps · Space brakes';
+        text =
+          'W power · A / D steer · pull back (mouse down) to lift off · X flaps · Space brakes';
       } else if (mode === 'heli' && ctl.onGround && !tap) {
-        text = 'Hold W to lift off · S down · mouse cyclic · Q / E pedals';
+        text = 'Hold W to lift off · S down · mouse cyclic · A / D turn';
       }
     }
     const shown = `${key}|${text}`;
