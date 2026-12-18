@@ -415,6 +415,82 @@ export function snowRunwayDye(
   return out;
 }
 
+/**
+ * How far the drawn tarmac stands above the ground at (east, north): the top cleared
+ * surface there (runway, taxiway, apron or ground-level helipad, each on its `LAYER`),
+ * or 0 off them. Feet and sled runners stand on it instead of sinking through.
+ */
+export function surfaceLift(data: Airfields): (east: number, north: number) => number {
+  interface Strip {
+    a: EN;
+    b: EN;
+    half: number;
+    lift: number;
+  }
+  const strips: Strip[] = [];
+  const add = (line: EN[], half: number, lift: number) => {
+    for (let i = 0; i < line.length - 1; i++)
+      strips.push({ a: line[i]!, b: line[i + 1]!, half, lift });
+  };
+  for (const r of data.runways) if (r.winter === 'cleared') add(r.line, r.width / 2, LAYER.runway);
+  for (const t of data.taxiways)
+    if (t.winter === 'cleared') add(t.line, t.width / 2, LAYER.taxiway);
+  const aprons = data.aprons.filter((a) => a.winter === 'cleared').map((a) => a.ring);
+  const pads = data.helipads.filter((p) => p.winter === 'cleared' && !p.roof);
+  // One box round everything, so the common case (nowhere near an airfield) is cheap.
+  let [w, s, e, n] = [Infinity, Infinity, -Infinity, -Infinity];
+  const grow = (x: number, y: number, r: number) => {
+    w = Math.min(w, x - r);
+    e = Math.max(e, x + r);
+    s = Math.min(s, y - r);
+    n = Math.max(n, y + r);
+  };
+  for (const st of strips) for (const [x, y] of [st.a, st.b]) grow(x, y, st.half);
+  for (const ring of aprons) for (const [x, y] of ring) grow(x, y, 0);
+  for (const p of pads) grow(p.east, p.north, p.size);
+  return (east, north) => {
+    if (east < w || east > e || north < s || north > n) return 0;
+    let lift = 0;
+    for (const p of pads) {
+      const de = east - p.east;
+      const dn = north - p.north;
+      const half = p.size / 2;
+      if (p.shape === 'circle') {
+        if (de * de + dn * dn < half * half) return LAYER.helipad;
+      } else {
+        const t = (p.heading * Math.PI) / 180;
+        const along = de * Math.sin(t) + dn * Math.cos(t);
+        const across = de * Math.cos(t) - dn * Math.sin(t);
+        if (Math.abs(along) < half && Math.abs(across) < half) return LAYER.helipad;
+      }
+    }
+    for (const { a, b, half, lift: l } of strips) {
+      if (l <= lift) continue;
+      const de = b[0] - a[0];
+      const dn = b[1] - a[1];
+      const len2 = de * de + dn * dn || 1;
+      // Square ends, as drawn (a tiny gap outside a bend's corner doesn't matter).
+      const t = ((east - a[0]) * de + (north - a[1]) * dn) / len2;
+      if (t < 0 || t > 1) continue;
+      const x = east - a[0] - de * t;
+      const y = north - a[1] - dn * t;
+      if (x * x + y * y < half * half) lift = l;
+    }
+    if (lift === 0 && aprons.some((ring) => inRing(east, north, ring))) lift = LAYER.apron;
+    return lift;
+  };
+}
+
+function inRing(x: number, y: number, ring: EN[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i]!;
+    const [xj, yj] = ring[j]!;
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
 /** Collision solids: snowbanks, edge markers and windsock masts. */
 export function airfieldSolids(data: Airfields, ground: Ground): Solid[] {
   return [

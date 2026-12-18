@@ -82,7 +82,7 @@ import { planWeatherSites } from './env/weather-field';
 import { weatherProvenance } from './env/weather-source';
 import { ObstacleIndex } from './features/obstacles';
 import { createBuildings } from './features/buildings';
-import { airfieldSolids, createAirfields } from './features/airfields';
+import { airfieldSolids, createAirfields, surfaceLift } from './features/airfields';
 import { AircraftFx } from './fx/aircraft-fx';
 import { WreckSmoke } from './fx/wreck-smoke';
 import { RoadNetwork, roadSolids } from './features/roads';
@@ -646,6 +646,10 @@ async function main(): Promise<void> {
   // The snow you ski, fly and land on: the ground plus snow park features.
   const parks = new SnowParks(pisteData.parks ?? []);
   const snowHeight = (x: number, z: number) => parks.height(x, z, groundHeight(x, z));
+  // Cleared runways, taxiways, aprons and pads stand a little above the ground: feet and
+  // sleds go on top of them (and walk there, no gliding on tarmac).
+  const tarmac = features.airfields ? surfaceLift(features.airfields) : () => 0;
+  const footHeight = (x: number, z: number) => snowHeight(x, z) + tarmac(x, -z);
   const railContact: RailContact = { dirX: 0, dirZ: 0, offset: 0, grade: 0 };
 
   const canvas = $<HTMLCanvasElement>('#scene');
@@ -890,7 +894,8 @@ async function main(): Promise<void> {
   const ski = new SkiControls(
     camera,
     {
-      height: snowHeight,
+      height: footHeight,
+      paved: (x, z) => tarmac(x, -z) > 0,
       normal: (x, z, out) => parks.normal(x, z, groundHeight, out),
       rail: (x, z) => parks.rail(x, z, groundHeight(x, z), railContact),
       // World z is -north.
@@ -925,7 +930,7 @@ async function main(): Promise<void> {
   const sled = new SnowmobileControls(
     camera,
     {
-      height: groundHeight,
+      height: (x, z) => groundHeight(x, z) + tarmac(x, -z),
       groomed: (x, z) => pisteLookup.at(x, -z)?.groomed ?? false,
       // Buildings and terminals like the skier, and lift towers too.
       collideSled: (p, v, radius) => {

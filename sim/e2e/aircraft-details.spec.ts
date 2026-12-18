@@ -245,3 +245,42 @@ test("Val Thorens' snow strip reads from the air: dye marks and tall markers", a
   await page.waitForTimeout(1500);
   await page.screenshot({ path: 'test-results/views/airfield-valthorens-markers.png' });
 });
+
+test('a skier stands and walks on top of the tarmac, not through it', async ({ page }) => {
+  await start(page, COURCHEVEL_TOP);
+  // Middle of Courchevel's 22/04 (an 18.6% climb), facing up it.
+  const read = () =>
+    page.evaluate(() => {
+      const sim = window.__sim as unknown as Sim & {
+        ski: {
+          state: { position: { x: number; y: number; z: number }; velocity: { length(): number } };
+        };
+      };
+      const p = sim.ski.state.position;
+      return {
+        x: p.x,
+        z: p.z,
+        above: p.y - sim.groundHeight(p.x, p.z),
+        speed: sim.ski.state.velocity.length(),
+      };
+    });
+  await page.evaluate(() => {
+    const sim = window.__sim as unknown as Sim;
+    const [east, north] = [3713, 7780];
+    const ground = sim.groundHeight(east, -north);
+    sim.ski.place({ east, north, altitude: ground + 1.7, heading: 40, pitch: 0 });
+  });
+  await page.waitForTimeout(2500);
+  const still = await read();
+  expect(still.above).toBeGreaterThan(0.15); // on the drawn runway (18 cm up)
+  expect(still.above).toBeLessThan(0.25);
+  expect(still.speed).toBeLessThan(0.05); // no sliding down the slope
+  await page.keyboard.down('KeyW');
+  await page.waitForTimeout(2000);
+  const walking = await read();
+  await page.keyboard.up('KeyW');
+  expect(walking.speed).toBeGreaterThan(1);
+  expect(walking.speed).toBeLessThan(1.8);
+  expect(walking.above).toBeGreaterThan(0.15);
+  await page.screenshot({ path: 'test-results/views/airfield-walk-tarmac.png' });
+});

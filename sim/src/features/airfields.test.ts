@@ -8,6 +8,7 @@ import {
   PAINT_LIFT,
   Polyline,
   snowRunwayDye,
+  surfaceLift,
   sockPose,
   WINDSOCK,
 } from './airfields';
@@ -147,5 +148,16 @@ describe('a groomed snow runway', () => {
       expect(m.v0).toBeGreaterThanOrEqual(-6.1 - 1e-9);
       expect(m.v1).toBeLessThanOrEqual(6.1 + 1e-9);
     }
+  });
+});
+
+describe('surfaceLift', () => {
+  it('puts feet on the drawn tarmac and leaves the snow alone', () => {
+    const lift = surfaceLift(DATA);
+    expect(lift(200, 0)).toBe(LAYER.runway);
+    expect(lift(200, 14)).toBe(LAYER.runway);
+    expect(lift(200, 16)).toBe(0); // off the 30 m wide runway
+    expect(lift(-5, 0)).toBe(0); // beyond its end
+    expect(lift(5000, 5000)).toBe(0);
   });
 });
