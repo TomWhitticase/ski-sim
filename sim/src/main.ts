@@ -83,6 +83,7 @@ import { weatherProvenance } from './env/weather-source';
 import { ObstacleIndex } from './features/obstacles';
 import { createBuildings } from './features/buildings';
 import { airfieldSolids, createAirfields } from './features/airfields';
+import { AircraftFx } from './fx/aircraft-fx';
 import { WreckSmoke } from './fx/wreck-smoke';
 import { RoadNetwork, roadSolids } from './features/roads';
 import { createRestaurants, terraceSolids } from './features/restaurants';
@@ -962,6 +963,8 @@ async function main(): Promise<void> {
   };
   const plane = new AircraftControls(PC6, camera, aircraftTerrain, bounds);
   const wreckSmoke = new WreckSmoke(scene);
+  // Lamps glowing at night, your landing light, and snow blown up by rotors and props.
+  const aircraftFx = new AircraftFx(scene);
   const heli = new AircraftControls(H125, camera, aircraftTerrain, bounds);
   scene.add(plane.root, heli.root);
   // Bailing out of either: freefall, then the canopy.
@@ -2003,6 +2006,7 @@ async function main(): Promise<void> {
       heli,
       skydiver,
       fleet,
+      aircraftFx,
       fly,
       environment,
       clock,
@@ -2399,6 +2403,15 @@ async function main(): Promise<void> {
       mode === 'ride' && ride.sheltered && view === 'first-person',
     );
     sled.setDarkness(light.dark); // headlights at dusk
+    {
+      // Your aircraft's landing light, flying it or left running while you fly the drone.
+      const own = [plane, heli].find((a) => a.status === 'riding')?.fx ?? null;
+      const sources = [plane.fx, heli.fx, ...multiplayer.aircraftFx()].filter((f) => f !== null);
+      aircraftFx.update(dt, own, sources, camera.position, light.dark, light.day, air.wind, {
+        height: groundHeight,
+        surface: aircraftTerrain.surface!,
+      });
+    }
     // A touch wider field of view at speed when skiing or sledding (settings: O).
     const fov =
       (view === 'first-person' ? cameraSettings.fovFirst : cameraSettings.fovThird) +

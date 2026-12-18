@@ -1,6 +1,7 @@
 import { Euler, type PerspectiveCamera, Quaternion, Vector3 } from 'three/webgpu';
 
 import { FLY } from '../config';
+import type { FxSource } from '../fx/aircraft-fx';
 import type { Pose } from '../nav/pose';
 import {
   type AircraftParts,
@@ -181,6 +182,16 @@ export class AircraftControls {
     this.plane = type.kind === 'plane' ? createPlaneState(type) : null;
     this.heli = type.kind === 'heli' ? createHeliState(type) : null;
     this.parts.seat.add(this.pilot.root);
+    this.fxSource = {
+      parts: this.parts,
+      type,
+      rpm: 0,
+      load: 0,
+      lightsOn: false,
+      velocity: new Vector3(),
+      impact: 0,
+      time: 0,
+    };
     const spec = COCKPITS[type.id];
     this.cockpit = spec && typeof document !== 'undefined' ? createCockpit(spec) : null;
     if (this.cockpit) this.root.add(this.cockpit.root);
@@ -776,6 +787,22 @@ export class AircraftControls {
     g.collective = this.plane ? 0 : this.lever;
     this.cockpit.update(dt, g);
   }
+
+  /** For the effects (glows, landing light, blown snow): null when it isn't out. */
+  get fx(): FxSource | null {
+    if (this.status === 'away') return null;
+    const running = this.status === 'riding' || this.status === 'abandoned';
+    const f = this.fxSource;
+    f.rpm = this.rpm;
+    f.load = this.load;
+    f.lightsOn = running;
+    f.velocity = this.velocity;
+    f.impact = this.impact;
+    f.time = this.time;
+    return f;
+  }
+
+  private readonly fxSource: FxSource;
 
   /** What the controls are doing (stick, pedals, flaps), to move the surfaces on the model. */
   get deflection(): ControlDeflection {

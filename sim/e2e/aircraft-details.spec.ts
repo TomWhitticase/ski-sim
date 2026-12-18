@@ -154,3 +154,70 @@ test('the control surfaces move with the stick, pedals and flaps', async ({ page
   await lookAt(page, spot, 200, 11, 5.5, 2.4);
   await page.screenshot({ path: 'test-results/views/aircraft-surfaces-deflected.png' });
 });
+
+const puffs = (page: Page) =>
+  page.evaluate(
+    () => (window.__sim as unknown as { aircraftFx: { puffs: number } }).aircraftFx.puffs,
+  );
+
+/** Into the H125 on the Courchevel pad, chase view, then up into a low hover. */
+async function hover(page: Page) {
+  await page.keyboard.press('KeyV'); // third person: the chase view in the aircraft
+  const spot = await standBy(page, 'h125', 'Courchevel');
+  await page.keyboard.press('KeyE');
+  await page.waitForTimeout(4500); // the rotor spools up
+  await page.keyboard.down('KeyW');
+  await page.waitForTimeout(700);
+  await page.keyboard.up('KeyW');
+  await page.waitForTimeout(1500);
+  return spot;
+}
+
+test('the H125 blows up a cloud of snow hovering low', async ({ page }) => {
+  await start(page, COURCHEVEL_TOP);
+  const spot = await hover(page);
+  // Off the cleared pad onto the snow beside it.
+  await page.evaluate(() => (window.__sim as unknown as Sim).heli.setStick({ x: 0, y: -0.5 }));
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => (window.__sim as unknown as Sim).heli.setStick(null));
+  await page.waitForTimeout(2500);
+  const agl = await page.evaluate(() => {
+    const sim = window.__sim as unknown as Sim & {
+      heli: { position: { x: number; y: number; z: number } };
+    };
+    const p = sim.heli.position;
+    return p.y - sim.groundHeight(p.x, p.z);
+  });
+  expect(agl).toBeLessThan(6);
+  expect(await puffs(page)).toBeGreaterThan(30);
+  await page.screenshot({ path: 'test-results/views/aircraft-heli-downwash.png' });
+  await lookAt(page, spot, 70, 30, 6, 3);
+  await page.screenshot({ path: 'test-results/views/aircraft-heli-downwash-side.png' });
+});
+
+test('aircraft lights at night: glowing lamps and a landing light', async ({ page }) => {
+  await start(page, COURCHEVEL_TOP, 21.5);
+  const spot = await hover(page);
+  const beam = await page.evaluate(
+    () =>
+      (window.__sim as unknown as { aircraftFx: { beam: { intensity: number } } }).aircraftFx.beam
+        .intensity,
+  );
+  expect(beam).toBeGreaterThan(10);
+  await page.screenshot({ path: 'test-results/views/aircraft-night-heli.png' });
+  await lookAt(page, spot, 20, 45, 10, 4);
+  await page.screenshot({ path: 'test-results/views/aircraft-night-heli-front.png' });
+});
+
+test('the Porter at night: nav lights, strobes and its landing lights on the runway', async ({
+  page,
+}) => {
+  await start(page, COURCHEVEL_TOP, 21.5);
+  await page.keyboard.press('KeyV');
+  const spot = await standBy(page, 'pc6', 'Courchevel');
+  await page.keyboard.press('KeyE');
+  await page.waitForTimeout(2500);
+  await page.screenshot({ path: 'test-results/views/aircraft-night-plane.png' });
+  await lookAt(page, spot, -35, 60, 12, 2);
+  await page.screenshot({ path: 'test-results/views/aircraft-night-plane-front.png' });
+});

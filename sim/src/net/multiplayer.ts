@@ -270,6 +270,11 @@ export class Multiplayer {
     return this.session ? this.remote.nearestDrone(from) : null;
   }
 
+  /** Other players' aircraft, for their lights and blown snow. */
+  aircraftFx(): import('../fx/aircraft-fx').FxSource[] {
+    return this.session ? this.remote.aircraftFx() : [];
+  }
+
   /** The nearest plane or helicopter another player is flying, for its sound. */
   nearestAircraft(
     from: Vector3,

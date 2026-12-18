@@ -11,6 +11,7 @@ import {
 import { type AircraftParts, animateAircraft, createAircraft } from '../controls/aircraft-model';
 import { AIRCRAFT_TYPES, type AircraftType, H125, PC6 } from '../controls/aircraft-types';
 import { Drone } from '../controls/drone-model';
+import type { FxSource } from '../fx/aircraft-fx';
 import { createGliderRig, type GliderRig, poseGlider } from '../controls/glider-controls';
 import { SkierModel } from '../controls/ski-model';
 import { createSkydiveRig, poseSkydiver, type SkydiveRig } from '../controls/skydive-controls';
@@ -263,6 +264,23 @@ class RemoteAvatar {
     return { parts, pilot, type };
   }
 
+  /** Their aircraft for the effects (glows, blown snow), while they're flying one. */
+  get fx(): FxSource | null {
+    const a = this.aircraft;
+    if (!a?.parts.root.visible) return null;
+    const p = this.state.pose;
+    return {
+      parts: a.parts,
+      type: a.type,
+      rpm: p[SLOT.extra]!,
+      load: a.type.kind === 'heli' ? p[SLOT.extra + 1]! : Math.min(1, p[SLOT.extra]!),
+      lightsOn: true,
+      velocity: this.velocity,
+      impact: 0,
+      time: this.time,
+    };
+  }
+
   /** Their plane or helicopter, while they're flying one: its kind, revs and power. */
   get flyingAircraft(): { root: Group; kind: 'plane' | 'heli'; rpm: number; load: number } | null {
     const a = this.aircraft;
@@ -357,6 +375,16 @@ export class RemotePlayers {
         best = { distance, kind: air.kind, rpm: air.rpm, load: air.load };
     }
     return best;
+  }
+
+  /** Everyone's aircraft, for the effects round them. */
+  aircraftFx(): FxSource[] {
+    const out: FxSource[] = [];
+    for (const a of this.avatars.values()) {
+      const f = a.visible ? a.fx : null;
+      if (f) out.push(f);
+    }
+    return out;
   }
 
   /** Where a player is (world), if they've been seen. */
