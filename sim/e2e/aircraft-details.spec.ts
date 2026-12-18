@@ -221,3 +221,27 @@ test('the Porter at night: nav lights, strobes and its landing lights on the run
   await lookAt(page, spot, -35, 60, 12, 2);
   await page.screenshot({ path: 'test-results/views/aircraft-night-plane-front.png' });
 });
+
+test("Val Thorens' snow strip reads from the air: dye marks and tall markers", async ({ page }) => {
+  // The altisurface (28/10, groomed): from short final, then from the side.
+  await start(page, 'at=45.2895,6.5890,2700&heading=280&pitch=-12');
+  await page.keyboard.press('KeyF'); // back to the drone
+  const fly = (e: number, n: number, alt: number, heading: number, pitch: number) =>
+    page.evaluate(
+      (p) =>
+        (window.__sim as unknown as Sim).fly.place({
+          east: p.e,
+          north: p.n,
+          altitude: p.alt,
+          heading: p.heading,
+          pitch: p.pitch,
+        }),
+      { e, n, alt, heading, pitch },
+    );
+  await fly(-1880, -5072, 2475, 93, -7);
+  await page.waitForTimeout(2500);
+  await page.screenshot({ path: 'test-results/views/airfield-valthorens-final.png' });
+  await fly(-1430, -5040, 2475, 200, -12);
+  await page.waitForTimeout(1500);
+  await page.screenshot({ path: 'test-results/views/airfield-valthorens-markers.png' });
+});

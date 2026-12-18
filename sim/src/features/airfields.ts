@@ -32,6 +32,9 @@ const PAINT: Record<Paint, RGB> = {
 const SNOWBANK: RGB = [0.97, 0.98, 1];
 const CONE: RGB = [0.95, 0.33, 0.04];
 const CONE_BAND: RGB = [0.92, 0.92, 0.9];
+/** Orange dye sprayed on a snow runway's surface (edge, centre and threshold marks). */
+const DYE: RGB = [1, 0.4, 0.06];
+const MARKER_BLACK: RGB = [0.05, 0.05, 0.06];
 const POLE: RGB = [0.88, 0.88, 0.86];
 const POLE_BAND: RGB = [0.75, 0.08, 0.06];
 
@@ -49,8 +52,13 @@ const DRAPE_STEP = 4;
 
 /** Ploughed snowbank: cross-section and how its ends taper (m). */
 export const SNOWBANK_SHAPE = { base: 3, top: 1, height: 1.1, taper: 2.5 } as const;
-/** Edge marker cone (m). */
-export const MARKER_CONE = { height: 0.75, radius: 0.22 } as const;
+/**
+ * Edge marker (m): a hi-vis cone with a pole and an orange board on top, tall enough to
+ * pick out against the snow from the air (a bare cone vanished on Val Thorens' snow strip).
+ */
+export const MARKER_CONE = { height: 1.0, radius: 0.32, pole: 2.4, board: 0.55 } as const;
+/** Dye on a groomed snow runway: edge dashes, centreline dashes, threshold bars (m). */
+export const SNOW_RUNWAY_DYE = { width: 0.8, dash: 12, gap: 12, threshold: 4 } as const;
 /** Windsock mast and sock (m); the sock is fully out at FULL_WIND m/s (15 kt). */
 export const WINDSOCK = { mast: 6, length: 3.6, mouth: 0.45, tail: 0.22 } as const;
 const FULL_WIND = 7.7;
@@ -210,7 +218,21 @@ function runway(b: Builder, r: Runway, ground: Ground): void {
   const half = r.width / 2;
   const surface = (e: number, n: number) => ground(e, n) + LAYER.runway;
   const paint = (e: number, n: number) => ground(e, n) + LAYER.runway + PAINT_LIFT;
-  if (r.winter !== 'cleared') return; // a groomed snow runway: the snow, and its markers
+  if (r.winter !== 'cleared') {
+    // A groomed snow runway: the snow, its markers, and orange dye sprayed along its edges
+    // and centre and across its ends (synthetic, like all the paint), so it reads from
+    // the air.
+    for (const m of snowRunwayDye(line.length, r.width)) {
+      b.drape(
+        (s, t) => line.at(m.u0 + (m.u1 - m.u0) * s, m.v1 - (m.v1 - m.v0) * t),
+        m.u1 - m.u0,
+        m.v1 - m.v0,
+        paint,
+        DYE,
+      );
+    }
+    return;
+  }
   b.drape(
     (s, t) => line.at(s * line.length, half - 2 * half * t),
     line.length,
@@ -371,12 +393,34 @@ function square(e: number, n: number, r: number): EN[] {
   ];
 }
 
+/**
+ * Dye marks on a groomed snow runway `length` × `width` m (along u from its first end,
+ * across v, + right): dashed edges and centreline, and solid bars across both ends.
+ */
+export function snowRunwayDye(
+  length: number,
+  width: number,
+): { u0: number; u1: number; v0: number; v1: number }[] {
+  const { width: w, dash, gap, threshold } = SNOW_RUNWAY_DYE;
+  const out: { u0: number; u1: number; v0: number; v1: number }[] = [];
+  const half = width / 2;
+  for (const end of [0, length - threshold]) {
+    out.push({ u0: end, u1: end + threshold, v0: -half, v1: half });
+  }
+  for (let u = threshold + gap / 2; u + dash < length - threshold; u += dash + gap) {
+    for (const v of [-half + w / 2, 0, half - w / 2]) {
+      out.push({ u0: u, u1: u + dash, v0: v - w / 2, v1: v + w / 2 });
+    }
+  }
+  return out;
+}
+
 /** Collision solids: snowbanks, edge markers and windsock masts. */
 export function airfieldSolids(data: Airfields, ground: Ground): Solid[] {
   return [
     ...snowbankSolids(data.snowbanks, ground),
     ...data.markers.map(([e, n, g]) => ({
-      ring: square(e, n, 0.25),
+      ring: square(e, n, 0.3),
       base: g - 1,
       top: g + MARKER_CONE.height,
     })),
@@ -464,10 +508,17 @@ export function createAirfields(data: Airfields, ground: Ground): AirfieldMeshes
   for (const p of data.helipads) helipad(b, p, ground);
   for (const bank of data.snowbanks) snowbank(b, bank, ground);
   for (const [e, n, g] of data.markers) {
-    const { height, radius } = MARKER_CONE;
-    b.column(e, n, g - 0.1, g + height * 0.45, radius, radius * 0.55, CONE, 6);
-    b.column(e, n, g + height * 0.45, g + height * 0.65, radius * 0.55, radius * 0.4, CONE_BAND, 6);
-    b.column(e, n, g + height * 0.65, g + height, radius * 0.4, 0.02, CONE, 6);
+    const { height, radius, pole, board } = MARKER_CONE;
+    b.column(e, n, g - 0.1, g + height * 0.45, radius, radius * 0.55, CONE, 8);
+    b.column(e, n, g + height * 0.45, g + height * 0.65, radius * 0.55, radius * 0.4, CONE_BAND, 8);
+    b.column(e, n, g + height * 0.65, g + height, radius * 0.4, 0.05, CONE, 8);
+    // A pole out of the cone, banded, with an orange board on top.
+    for (let i = 0; i < 4; i++) {
+      const y0 = g + height + ((pole - height) * i) / 4;
+      const y1 = g + height + ((pole - height) * (i + 1)) / 4;
+      b.column(e, n, y0, y1, 0.035, 0.035, i % 2 ? MARKER_BLACK : CONE_BAND, 5);
+    }
+    b.column(e, n, g + pole, g + pole + board, board * 0.5, board * 0.5, CONE, 4);
   }
   for (const w of data.windsocks) {
     const bands = 6;

@@ -7,6 +7,7 @@ import {
   LAYER,
   PAINT_LIFT,
   Polyline,
+  snowRunwayDye,
   sockPose,
   WINDSOCK,
 } from './airfields';
@@ -127,6 +128,24 @@ describe('surface layers', () => {
     const order = [LAYER.apron, LAYER.taxiway, LAYER.runway, LAYER.helipad];
     for (let i = 1; i < order.length; i++) {
       expect(order[i]! - order[i - 1]!).toBeGreaterThan(PAINT_LIFT + 0.005);
+    }
+  });
+});
+
+describe('a groomed snow runway', () => {
+  it('is marked in dye: both ends across the width, dashed edges and centreline', () => {
+    const marks = snowRunwayDye(435, 12.2);
+    const ends = marks.filter((m) => m.v1 - m.v0 > 12);
+    expect(ends).toHaveLength(2);
+    expect(ends[0]!.u0).toBe(0);
+    expect(ends[1]!.u1).toBeCloseTo(435);
+    const dashes = marks.filter((m) => m.v1 - m.v0 < 1);
+    expect(dashes.length).toBeGreaterThan(40); // three rows of ~17
+    for (const m of marks) {
+      expect(m.u0).toBeGreaterThanOrEqual(0);
+      expect(m.u1).toBeLessThanOrEqual(435);
+      expect(m.v0).toBeGreaterThanOrEqual(-6.1 - 1e-9);
+      expect(m.v1).toBeLessThanOrEqual(6.1 + 1e-9);
     }
   });
 });
