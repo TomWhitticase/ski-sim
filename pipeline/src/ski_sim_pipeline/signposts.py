@@ -316,7 +316,10 @@ def place(
                         "kind": "piste",
                         "piste": p["index"],
                         "name": p["name"],
-                        "ref": p.get("ref"),
+                        # Normalise a blank/whitespace ref to None so a blade never carries
+                        # an empty number: the sim draws no badge, and its colour (and
+                        # destination) carry the run instead. Matches `bladeRef` sim-side.
+                        "ref": ((p.get("ref") or "").strip() or None),
                         "difficulty": p["difficulty"],
                         "type": p.get("type", "downhill"),
                         "rel": round(rel),

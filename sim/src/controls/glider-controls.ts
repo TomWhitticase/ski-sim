@@ -61,6 +61,20 @@ const CHASE_DISTANCE = 13;
 /** Seconds after launch before touching the snow counts as landing. */
 const LAUNCH_GRACE = 1.2;
 
+/**
+ * You can't inflate a wing standing still on the flat: it just sinks back onto the snow.
+ * A launch needs either forward speed (running/skiing it up) or clear air under you
+ * (deploying from the drone or off a jump). Below both, refuse with a notice rather than
+ * silently re-landing.
+ */
+export const GLIDER_LAUNCH_MIN_SPEED = 5; // m/s (~18 km/h) ground speed to launch off the snow
+export const GLIDER_LAUNCH_CLEARANCE = 3; // m above the ground past which you're airborne
+
+/** Whether a wing will stay up if deployed here (height above the ground, horizontal speed). */
+export function canLaunchGlider(heightAboveGround: number, horizontalSpeed: number): boolean {
+  return heightAboveGround > GLIDER_LAUNCH_CLEARANCE || horizontalSpeed >= GLIDER_LAUNCH_MIN_SPEED;
+}
+
 /** Point on the wing's arc at spanwise s ∈ [-1, 1], in the pilot's frame. */
 function wingPoint(spec: WingSpec, s: number, chordFrac: number): Vector3 {
   const radius = spec.span / 2 / Math.sin(spec.arc);

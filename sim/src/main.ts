@@ -43,7 +43,7 @@ import { surfaceNormal } from './controls/ski-physics';
 import { skidAmount, sprayRate, trailWidth } from './fx/intensity';
 import { SnowSpray } from './fx/snow-spray';
 import { SLED_TRENCH, SnowTrails } from './fx/snow-trails';
-import { GliderControls } from './controls/glider-controls';
+import { canLaunchGlider, GliderControls } from './controls/glider-controls';
 import { AircraftControls, type AircraftTerrain, BOARD_RANGE } from './controls/aircraft-controls';
 import { approachCue, landingEnds } from './controls/approach-guide';
 import { H125, PC6 } from './controls/aircraft-types';
@@ -1044,6 +1044,21 @@ async function main(): Promise<void> {
               : mode === 'skydive'
                 ? skydiver.position
                 : fly.position;
+  /** The current mode's velocity (world m/s). Momentum carries across mode switches. */
+  const modeVelocity = (): Vector3 =>
+    mode === 'ski'
+      ? ski.velocity
+      : mode === 'glide'
+        ? glider.velocity
+        : mode === 'ride'
+          ? ride.velocity
+          : mode === 'sled'
+            ? sled.velocity
+            : mode === 'plane' || mode === 'heli'
+              ? aircraftFor(mode).velocity
+              : mode === 'skydive'
+                ? skydiver.velocity
+                : fly.currentVelocity;
   const spawn: Pose = { ...manifest.spawn, pitch: -8 };
   const inBounds = (p: Pose) =>
     p.east > farExtent.west + 500 &&
@@ -1465,21 +1480,7 @@ async function main(): Promise<void> {
     // Ski and glide poses track the feet; fly mode's is the eye.
     const eye = mode === 'fly' ? pose : { ...pose, altitude: pose.altitude + EYE_HEIGHT };
     // Momentum carries across every switch (fly → glide, ski → glide, glide → ski...).
-    const velocity = (
-      mode === 'ski'
-        ? ski.velocity
-        : mode === 'glide'
-          ? glider.velocity
-          : mode === 'ride'
-            ? ride.velocity
-            : mode === 'sled'
-              ? sled.velocity
-              : mode === 'plane' || mode === 'heli'
-                ? aircraftFor(mode).velocity
-                : mode === 'skydive'
-                  ? skydiver.velocity
-                  : fly.currentVelocity
-    ).clone();
+    const velocity = modeVelocity().clone();
     if (mode === 'ride') ride.leave();
     if (mode === 'sled') {
       // Step off beside the sled (it stays parked there), keeping most of its momentum.
@@ -1785,7 +1786,15 @@ async function main(): Promise<void> {
     paraglider: () => {
       // Deploy the paraglider (keeping your momentum), or drop it and ski.
       if (mode === 'glide') setMode('ski');
-      else if (allowed('paraglider')) setMode('glide');
+      else if (allowed('paraglider')) {
+        // A wing won't inflate from a near-stop on the flat (it just sinks straight back
+        // onto the snow): say so rather than silently re-landing.
+        const at = whereAmI();
+        const v = modeVelocity();
+        if (canLaunchGlider(at.y - groundHeight(at.x, at.z), Math.hypot(v.x, v.z)))
+          setMode('glide');
+        else partyHud.notify('Too slow to launch the paraglider');
+      }
     },
     snowmobile: () => {
       // Get on a snowmobile (keeping your momentum), or step off it onto your skis.

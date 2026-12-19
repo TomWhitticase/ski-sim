@@ -36,6 +36,7 @@ import {
 import {
   type Blade,
   bladeColour,
+  bladeRef,
   bladeSide,
   bladeSub,
   bladeTitle,
@@ -191,7 +192,8 @@ function drawBadge(
     ctx.restore();
     return;
   }
-  if (b.ref) {
+  const ref = bladeRef(b);
+  if (ref) {
     // The run number in an ink pill, the blade's colour showing through.
     const colour = bladeColour(b);
     ctx.fillStyle = ink;
@@ -203,18 +205,18 @@ function drawBadge(
     ctx.textBaseline = 'middle';
     let size = s * 0.58;
     ctx.font = `800 ${size}px ${MONO}`;
-    while (ctx.measureText(b.ref).width > s * 0.82 && size > 12) {
+    while (ctx.measureText(ref).width > s * 0.82 && size > 12) {
       size -= 2;
       ctx.font = `800 ${size}px ${MONO}`;
     }
-    ctx.fillText(b.ref, cx, cy + s * 0.02);
+    ctx.fillText(ref, cx, cy + s * 0.02);
   }
   ctx.restore();
 }
 
 /** True when a blade has a leading badge (lift, NA shape, or a run number). */
 function hasBadge(b: Blade, style: Style): boolean {
-  return b.kind === 'lift' || !!naShape(b) || (style === 'eu' && !!b.ref);
+  return b.kind === 'lift' || !!naShape(b) || (style === 'eu' && !!bladeRef(b));
 }
 
 /** Arrow glyph pointing `rel` degrees from straight ahead (quantised to 45°). */
@@ -387,7 +389,7 @@ function drawPlate(ctx: CanvasRenderingContext2D, b: Blade, style: Style) {
   ctx.lineWidth = 8;
   ctx.strokeStyle = ink === '#f7f8fa' ? 'rgba(255,255,255,0.5)' : 'rgba(0,0,0,0.45)';
   ctx.stroke();
-  const label = b.kind === 'lift' ? 'LIFT' : (b.ref ?? '');
+  const label = b.kind === 'lift' ? 'LIFT' : (bladeRef(b) ?? '');
   const shape = style === 'na' ? naShape(b) : null;
   if (shape || b.kind === 'lift') {
     drawBadge(ctx, b, 53, 30, 150, ink, style);
@@ -660,7 +662,7 @@ export async function createSignposts(
     }
     const rows = best.blades
       .map((b) => {
-        const chip = `<span class="sh-chip" style="background:${bladeColour(b)};color:${inkFor(bladeColour(b))}">${b.kind === 'lift' ? '⛡' : (b.ref ?? '&nbsp;')}</span>`;
+        const chip = `<span class="sh-chip" style="background:${bladeColour(b)};color:${inkFor(bladeColour(b))}">${b.kind === 'lift' ? '⛡' : (bladeRef(b) ?? '&nbsp;')}</span>`;
         const to = b.kind === 'piste' && b.to ? ` <span class="sh-to">→ ${b.to}</span>` : '';
         return `<div class="sh-row"><span class="sh-arrow">${hudArrow(b.rel)}</span>${chip}<span class="sh-name">${bladeTitle(b)}</span>${to}</div>`;
       })

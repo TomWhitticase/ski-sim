@@ -55,6 +55,18 @@ test('gliding down onto the snow lands you on your skis, still moving', async ({
   expect(await hudNumber(page, 'speed')).toBeGreaterThan(5); // landed with forward speed
 });
 
+test('P from a standstill on the snow says too slow instead of silently re-landing', async ({
+  page,
+}) => {
+  // On the flat (the frozen lake), standing still: a wing won't inflate.
+  await start(page, 'at=45.28856,6.5752,2416&heading=90&pitch=0');
+  await page.keyboard.press('KeyP');
+  await page.waitForTimeout(150);
+  // Stayed on skis, with a notice under the compass.
+  expect(await mode(page)).toBe('SKI');
+  await expect(page.locator('#hud')).toContainText('Too slow to launch the paraglider');
+});
+
 test('P again releases the wing and you drop on your skis', async ({ page }) => {
   await start(page, 'at=45.2981,6.5803,2600&heading=0&pitch=0'); // ~300 m above the village
   await page.keyboard.press('KeyP');

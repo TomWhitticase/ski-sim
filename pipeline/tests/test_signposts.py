@@ -54,6 +54,21 @@ def test_y_fork_gets_a_junction_with_two_blades():
     assert rels["C"] < 0 < rels["B"]
 
 
+def test_blank_ref_becomes_none():
+    # OSM runs with no (or a whitespace-only) ref must not carry an empty number: the sim
+    # would otherwise draw an empty badge pill.
+    records = [
+        run(1, [[(0, 100), (0, 0)]], name="A", ref="  "),
+        run(2, [[(0, 0), (-60, -80)]], name="B", ref=""),
+        run(3, [[(0, 0), (60, -80)]], name="C", ref="7"),
+    ]
+    data = signposts.place(records, [], [], flat)
+    site = next(s for s in data["sites"] if s["kind"] == "junction")
+    refs = {b["name"]: b["ref"] for b in site["blades"]}
+    assert refs["B"] is None
+    assert refs["C"] == "7"
+
+
 def test_lift_top_always_gets_its_own_sign():
     runs = [run(1, [[(200, 176), (180, 20)]], name="Down")]
     lifts = [lift("Jandri", bottom=(200, 0), top=(200, 200))]
