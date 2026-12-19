@@ -1,6 +1,7 @@
 import {
   attribute,
   cameraPosition,
+  clamp,
   positionWorld,
   float,
   floor,
@@ -355,8 +356,35 @@ export function createBuildingMaterial(
   const detail = smoothstep(380, 140, cameraPosition.distance(positionWorld));
   const average = mix(mix(wallColour, darkTimber, residential.mul(0.1)), glass, 0.3);
   colour = mix(average, colour, detail);
+
+  // The plinth / footing — the ground-floor stone or concrete base — otherwise reads as a flat
+  // untextured grey slab where it meets the snow. Give it a coursed weathered-stone look (banded
+  // mortar lines, staggered vertical joints, grimy staining) and dust patchy snow onto it, so it
+  // reads as a snowy stone base. Keyed off the existing plinth/footing masks (which cover exactly
+  // that band), so it needs no world-space ground height and works at any burial depth.
+  const footBand = clamp(
+    plinth.mul(residential).add(step(v, 1.0).mul(station)).add(inFooting),
+    0,
+    1,
+  ).mul(isWall);
+  const courseRow = floor(v.mul(1.6)); // ~0.6 m stone courses
+  const mortarH = step(0.08, fract(v.mul(1.6))); // dark line between courses
+  const mortarV = step(0.1, fract(u.mul(0.9).add(courseRow.mul(0.5)))); // staggered joints
+  const stain = mx_noise_float(vec3(u.mul(0.6), v.mul(0.5), style.add(5))).mul(0.14);
+  const stone = float(0.78).add(mortarH.mul(0.14)).add(mortarV.mul(0.08)).sub(stain.max(0));
+  colour = mix(colour, colour.mul(stone), footBand);
+  const snowPatch = smoothstep(0.38, 0.72, mx_noise_float(vec3(u.mul(0.5), v.mul(0.6), style)));
+  const snowAmt = clamp(smoothstep(2.4, 0.3, v).mul(0.5).add(snowPatch.mul(0.45)), 0, 0.85).mul(
+    footBand,
+  );
+  colour = mix(colour, snow, snowAmt);
+
   material.colorNode = mix(snow, colour, isWall);
-  material.roughnessNode = mix(float(0.9), mix(float(0.85), float(0.12), windows), isWall);
+  material.roughnessNode = mix(
+    float(0.9),
+    mix(mix(float(0.85), float(0.12), windows), float(0.95), snowAmt),
+    isWall,
+  );
   material.metalnessNode = windows.mul(isWall).mul(0.4);
 
   // Lit windows at dusk/night: a warm emissive on a share of the window glass, fading in with
