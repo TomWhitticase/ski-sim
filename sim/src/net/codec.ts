@@ -15,6 +15,7 @@ export const AVATAR_MODES = [
   'heli',
   'freefall',
   'canopy',
+  'passenger',
 ] as const;
 export type AvatarMode = (typeof AVATAR_MODES)[number];
 
@@ -34,6 +35,8 @@ export const SLOT = {
   // carrier's grip frame (m). `rotation` is then relative to the grip too, so receivers
   // put the rider on their own copy of the carrier (the lift clock is shared).
   // Flying a plane or helicopter, its first slot is the type (`AIRCRAFT_TYPES` index).
+  // A passenger: the aircraft's owner (player number), its type and the seat, and the
+  // position and rotation are the aircraft's (receivers seat them in their own copy).
   carrier: 43,
 } as const;
 const STANCE_SLOTS = 24;

@@ -416,6 +416,8 @@ export interface AircraftParts {
   root: Group;
   /** The pilot sits in this frame (its origin is the cabin floor under their seat). */
   seat: Group;
+  /** Passengers' seats, the same way (front beside the pilot first, then the back). */
+  seats: Group[];
   /** Spinning parts: the propeller or main rotor (about its own y axis), and a tail rotor. */
   rotor: Group;
   tailRotor: Group | null;
@@ -802,10 +804,17 @@ export function createPlane(type: PlaneType = PC6): AircraftParts {
   const seat = new Group();
   seat.position.set(-0.32, 1.15, -0.62);
   root.add(seat);
+  // Passengers: the right front seat and two in the cabin behind.
+  const seats = passengerSeats(root, [
+    [0.32, 1.15, -0.62],
+    [-0.32, 1.15, 0.45],
+    [0.32, 1.15, 0.45],
+  ]);
   const pilot = { hipHeight: 0.46, hipBack: 0.46, feet: 0, grip: new Vector3(0.14, 0.62, -0.08) };
   return {
     root,
     seat,
+    seats,
     rotor,
     tailRotor: null,
     blades,
@@ -1070,10 +1079,17 @@ export function createHelicopter(type: HeliType = H125): AircraftParts {
   const seat = new Group();
   seat.position.set(0.45, 0.68, -1.55);
   root.add(seat);
+  // Passengers: front left beside the pilot, and the rear bench.
+  const seats = passengerSeats(root, [
+    [-0.45, 0.68, -1.55],
+    [-0.4, 0.68, -0.55],
+    [0.4, 0.68, -0.55],
+  ]);
   const pilot = { hipHeight: 0.44, hipBack: 0.5, feet: 0, grip: new Vector3(0.18, 0.45, 0.02) };
   return {
     root,
     seat,
+    seats,
     rotor,
     tailRotor,
     blades,
@@ -1090,6 +1106,16 @@ export function createHelicopter(type: HeliType = H125): AircraftParts {
     lookDown: 0.14,
     pilot,
   };
+}
+
+function passengerSeats(root: Group, at: [number, number, number][]): Group[] {
+  return at.map(([x, y, z], i) => {
+    const g = new Group();
+    g.name = `seat-${i + 1}`;
+    g.position.set(x, y, z);
+    root.add(g);
+    return g;
+  });
 }
 
 /**

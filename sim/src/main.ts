@@ -3,6 +3,7 @@ import {
   ACESFilmicToneMapping,
   Euler,
   PerspectiveCamera,
+  Quaternion,
   Scene,
   Vector3,
   WebGPURenderer,
@@ -46,7 +47,8 @@ import { SLED_TRENCH, SnowTrails } from './fx/snow-trails';
 import { GliderControls } from './controls/glider-controls';
 import { AircraftControls, type AircraftTerrain, BOARD_RANGE } from './controls/aircraft-controls';
 import { approachCue, landingEnds } from './controls/approach-guide';
-import { H125, PC6 } from './controls/aircraft-types';
+import type { AircraftParts } from './controls/aircraft-model';
+import { aircraftType, H125, PC6 } from './controls/aircraft-types';
 import { SkydiveControls } from './controls/skydive-controls';
 import type { Surface } from './controls/plane-physics';
 import { parkingSpots, pavedAt } from './features/aircraft-parking';
@@ -84,6 +86,9 @@ import { ObstacleIndex } from './features/obstacles';
 import { createBuildings } from './features/buildings';
 import { airfieldSolids, createAirfields, surfaceLift } from './features/airfields';
 import { AircraftFx } from './fx/aircraft-fx';
+import { PassengerControls } from './controls/passenger-controls';
+import { canRefill, chooseSeat } from './net/fleet';
+import { FleetSync } from './net/fleet-sync';
 import { WreckSmoke } from './fx/wreck-smoke';
 import { RoadNetwork, roadSolids } from './features/roads';
 import { createRestaurants, terraceSolids } from './features/restaurants';
@@ -984,6 +989,16 @@ async function main(): Promise<void> {
     groundHeight,
   );
   scene.add(fleet.root);
+  // Riding in someone else's aircraft, and the party's shared fleet (see net/fleet.ts).
+  const passenger = new PassengerControls(camera);
+  const fleetSync = new FleetSync(fleet, [plane, heli], (ctl, by) => {
+    // Someone climbed into the one you left: it's theirs now.
+    if (body === ctl.type.kind) body = null;
+    ctl.stow();
+    fleet.take(null, ctl.type.id);
+    partyHud.notify(`${multiplayer.nameOf(by) ?? 'Someone'} took your ${ctl.type.name}`);
+  });
+  scene.add(fleetSync.root);
   const trails = new SnowTrails();
   const spray = new SnowSpray();
   scene.add(trails.mesh, spray.mesh);
@@ -1036,7 +1051,9 @@ async function main(): Promise<void> {
                 ? heli
                 : mode === 'skydive'
                   ? skydiver
-                  : fly;
+                  : mode === 'passenger'
+                    ? passenger
+                    : fly;
   /** Where you are: fly eye, or skier's / pilot's / rider's feet, or the sled's track. */
   const whereAmI = () =>
     mode === 'ski'
@@ -1051,7 +1068,9 @@ async function main(): Promise<void> {
               ? aircraftFor(mode).position
               : mode === 'skydive'
                 ? skydiver.position
-                : fly.position;
+                : mode === 'passenger'
+                  ? passenger.position
+                  : fly.position;
   const spawn: Pose = { ...manifest.spawn, pitch: -8 };
   const inBounds = (p: Pose) =>
     p.east > farExtent.west + 500 &&
@@ -1198,7 +1217,11 @@ async function main(): Promise<void> {
       },
       sample: (out) => {
         const avatar = body ?? (mode === 'skydive' ? skydiver.avatarMode : mode);
-        sampleAvatar(avatar, { fly, ski, glider, ride, sled, plane, heli, skydiver }, out);
+        sampleAvatar(
+          avatar,
+          { fly, ski, glider, ride, sled, plane, heli, skydiver, passenger },
+          out,
+        );
         if (body) addSpirit(out, fly);
       },
       lifts,
@@ -1210,6 +1233,20 @@ async function main(): Promise<void> {
       },
       weather: () => weather.shared(),
       followWeather: (w) => weather.follow(w),
+      fleetReport: () => fleetSync.report(),
+      followFleet: (f) => fleetSync.follow(f),
+      fleetEvent: (e) => {
+        fleetSync.event(e);
+        // Our aircraft changed hands: we ride on with its new pilot.
+        const r = passenger.ride;
+        if (e.kind === 'claim' && r && r.owner === e.owner && r.type.id === e.type)
+          passenger.ride = { ...r, owner: e.by };
+      },
+      aircraftOf: (owner: number, type: string): AircraftParts | null => {
+        if (owner !== multiplayer.self) return fleetSync.parts(owner, type);
+        const ctl = [plane, heli].find((c) => c.type.id === type);
+        return ctl && ctl.status !== 'away' ? ctl.parts : null;
+      },
       goTo: (at) => {
         if (!allowed('teleport')) return;
         // On the snow a few metres from them, looking their way.
@@ -1241,6 +1278,10 @@ async function main(): Promise<void> {
         }
       },
       roomChanged: () => {
+        if (!multiplayer.active) {
+          fleetSync.clear(); // nobody else's aircraft any more
+          if (mode === 'passenger') leavePassenger();
+        }
         timeMenu.setLocked(
           multiplayer.isGuest ? 'In a multiplayer game the host sets the time of day.' : null,
         );
@@ -1486,9 +1527,20 @@ async function main(): Promise<void> {
                 ? aircraftFor(mode).velocity
                 : mode === 'skydive'
                   ? skydiver.velocity
-                  : fly.currentVelocity
+                  : mode === 'passenger'
+                    ? passenger.velocity
+                    : fly.currentVelocity
     ).clone();
     if (mode === 'ride') ride.leave();
+    if (mode === 'passenger') {
+      // Out of your seat's door.
+      const out = passenger.door();
+      eye.east = out.at.x;
+      eye.north = -out.at.z;
+      eye.altitude = groundHeight(out.at.x, out.at.z) + EYE_HEIGHT;
+      velocity.set(0, 0, 0);
+      passenger.leave();
+    }
     if (mode === 'sled') {
       // Step off beside the sled (it stays parked there), keeping most of its momentum.
       const off = sled.dismount();
@@ -1616,6 +1668,141 @@ async function main(): Promise<void> {
     sound.door(false); // the door swinging open, on the ground or in the air
     if (ctl.canLeaveOnGround) setMode('ski');
     else bailOut(kind);
+  };
+  /**
+   * Someone else's aircraft within reach: one they're flying, standing still (ride with
+   * them; `full` with three passengers already), or one they've left parked (fly it).
+   */
+  const othersNear = (p: Vector3) => {
+    if (!multiplayer.active) return null;
+    const near = (at: Vector3) =>
+      Math.hypot(at.x - p.x, at.z - p.z) < BOARD_RANGE && Math.abs(at.y - p.y) < 6;
+    for (const pilot of multiplayer.pilots()) {
+      if (pilot.speed > 3 || !near(pilot.at)) continue;
+      const type = aircraftType(pilot.type)!;
+      const full = chooseSeat(multiplayer.passengersIn(pilot.player, pilot.type)) === null;
+      return { owner: pilot.player, type, typeName: type.name, flying: true, full, at: pilot.at };
+    }
+    const left = fleetSync.nearestParked(p, BOARD_RANGE);
+    if (!left) return null;
+    const type = aircraftType(left.type)!;
+    const at = new Vector3().fromArray(left.pose, 0);
+    return { owner: left.owner, type, typeName: type.name, flying: false, full: false, at, left };
+  };
+  /** E beside someone else's aircraft: ride with them, or fly off in the one they left. */
+  const boardOthers = (p: Vector3): boolean => {
+    const o = othersNear(p);
+    if (!o) return false;
+    if (o.full) {
+      partyHud.notify(`${o.typeName} is full`);
+      return true;
+    }
+    if (!allowed('aircraft')) return true;
+    if (o.flying) {
+      const seat = chooseSeat(multiplayer.passengersIn(o.owner, o.type.id))!;
+      const parts = multiplayer.aircraft(o.owner, o.type.id);
+      const yaw = parts ? new Euler().setFromQuaternion(parts.root.quaternion, 'YXZ').y : 0;
+      passenger.board({ owner: o.owner, type: o.type, seat }, yaw);
+      passenger.setView(view === 'first-person' ? 'first-person' : 'chase');
+      setMode('passenger');
+    } else if (o.left && multiplayer.self !== null) {
+      // Theirs is yours now: it goes from their world, and your own of this type (if one's
+      // out) goes back to its airfield.
+      const ctl = aircraftFor(o.type.kind);
+      const q = new Quaternion().fromArray(o.left.pose, 3);
+      const yaw = new Euler().setFromQuaternion(q, 'YXZ').y;
+      multiplayer.fleetEvent({
+        kind: 'claim',
+        owner: o.owner,
+        type: o.type.id,
+        by: multiplayer.self,
+      });
+      fleet.take(null, ctl.type.id);
+      boardAircraft = () => ctl.mount(o.at.clone(), new Vector3(), yaw, false);
+      setMode(o.type.kind);
+    }
+    sound.door(true);
+    return true;
+  };
+  /**
+   * An airfield spot within reach whose aircraft someone took (you, or another player)
+   * and that nothing stands on: E brings out a new one there.
+   */
+  const emptySpotNear = (p: Vector3): number | null => {
+    const i = fleet.nearestEmpty(p, BOARD_RANGE);
+    if (i === null) return null;
+    const standing = [
+      ...[plane, heli].filter((c) => c.status !== 'away').map((c) => c.root.position),
+      ...fleetSync.positions(),
+      ...multiplayer.pilots().map((o) => o.at),
+    ];
+    return canRefill(fleet.spots[i]!, true, standing) ? i : null;
+  };
+  const refillNearby = (p: Vector3) => {
+    const i = emptySpotNear(p);
+    if (i === null || !allowed('aircraft')) return;
+    fleet.refill(i);
+    multiplayer.fleetEvent({ kind: 'refill', spot: i });
+    partyHud.notify(`A new ${aircraftType(fleet.spots[i]!.type)?.name ?? 'aircraft'} is ready`);
+  };
+  /**
+   * Out of someone's aircraft: beside it near the ground (stepping out), else out of the
+   * door into a skydive. Also when it's gone from under you: the pilot bailed out, it
+   * crashed, or they left the party.
+   */
+  const leavePassenger = () => {
+    const at = passenger.position;
+    const low = at.y - groundHeight(at.x, at.z) < 4 && passenger.velocity.length() < 8;
+    sound.door(false);
+    if (low) {
+      setMode('ski');
+      return;
+    }
+    const out = passenger.door();
+    passenger.leave();
+    mode = 'skydive';
+    skydiver.jump(out.at, out.velocity, out.heading);
+    activate();
+    partyHud.notify(
+      input.touch
+        ? 'Open your canopy when you like · stick forward to track, back to flare'
+        : 'Space to open your canopy · W track · S flare · E head down',
+    );
+  };
+  /** How long the aircraft you're riding in has been missing (s): its pilot just got out. */
+  let passengerLost = 0;
+  /** Each frame, once everyone's aircraft is placed: into your seat (or out, if it's gone). */
+  const seatPassenger = (dt: number) => {
+    const r = passenger.ride;
+    if (!r) {
+      setMode('ski');
+      return;
+    }
+    // Two of us chose one seat: the lower player number keeps it.
+    const seat = chooseSeat(multiplayer.passengersIn(r.owner, r.type.id), r.seat);
+    if (seat === null) {
+      partyHud.notify('No seat left');
+      leavePassenger();
+      return;
+    }
+    if (seat !== r.seat) passenger.moveTo(seat);
+    const flown = multiplayer.pilots().some((o) => o.player === r.owner && o.type === r.type.id);
+    const left = fleetSync.others.find((a) => a.owner === r.owner && a.type === r.type.id);
+    // The pilot jumped out in the air (it flies on empty) or it crashed: out you go too.
+    if (!flown && left && left.status !== 'parked') {
+      partyHud.notify(left.status === 'wrecked' ? 'Crashed' : 'The pilot jumped: out you go!');
+      leavePassenger();
+      return;
+    }
+    const parts = multiplayer.aircraft(r.owner, r.type.id);
+    if (!parts) {
+      // Between the pilot getting out and their aircraft arriving as parked.
+      passengerLost += dt;
+      if (passengerLost > 2) leavePassenger();
+      return;
+    }
+    passengerLost = 0;
+    passenger.sit(dt, parts);
   };
   hud.setMode(mode);
   hud.setFlyKeys(mode === 'fly' ? 'free' : null);
@@ -1921,7 +2108,7 @@ async function main(): Promise<void> {
       closeMap(false);
     } else if (code === 'KeyL' && multiplayer.stayBehind()) {
       // The party's moving resort: stay here instead (and leave it).
-    } else if (code === 'KeyE' && !worldMap.isOpen) {
+    } else if (code === 'KeyE' && !worldMap.isOpen && mode !== 'passenger') {
       if (mode === 'ride') {
         setMode('ski'); // step off (or jump!) where you are
       } else if (mode === 'ski' || mode === 'fly') {
@@ -1929,11 +2116,16 @@ async function main(): Promise<void> {
         const near = lifts.boardingNear(p.x, p.z);
         if (near) boardLift(near.line, near.down);
         else if (mode === 'ski') {
-          // Beside a parked plane or helicopter: climb in.
+          // Beside a parked plane or helicopter: climb in. Beside someone else's: ride
+          // with them, or fly off in it if they've left it. At an empty airfield spot:
+          // bring out a new one.
           const kind = nearbyAircraft(p, true);
           if (kind) boardNearby(kind);
+          else if (!boardOthers(p)) refillNearby(p);
         }
       }
+    } else if ((code === 'KeyE' || code === 'KeyU') && mode === 'passenger') {
+      leavePassenger();
     } else if (code === 'KeyU' && !worldMap.isOpen && (mode === 'plane' || mode === 'heli')) {
       // U: out of the plane or helicopter, whatever it's doing.
       getOut(mode);
@@ -2011,8 +2203,11 @@ async function main(): Promise<void> {
       heli,
       skydiver,
       fleet,
+      fleetSync,
+      passenger,
       aircraftFx,
       fly,
+      mode: () => mode,
       environment,
       clock,
       weather,
@@ -2093,7 +2288,31 @@ async function main(): Promise<void> {
         const kind = nearbyAircraft(p)!;
         key = 'KeyE';
         text = `${tap ? 'Fly' : 'fly'} the ${aircraftFor(kind).type.name}`;
+      } else if (mode === 'ski' && gameRules.aircraft && othersNear(p)) {
+        const o = othersNear(p)!;
+        key = 'KeyE';
+        const who = multiplayer.nameOf(o.owner) ?? 'them';
+        text = o.full
+          ? `${o.typeName} is full`
+          : o.flying
+            ? `${tap ? 'Ride' : 'ride'} with ${who} (${o.typeName})`
+            : `${tap ? 'Fly' : 'fly'} ${who}'s ${o.typeName}`;
+        if (o.full) key = null;
+      } else if (mode === 'ski' && gameRules.aircraft && emptySpotNear(p) !== null) {
+        const spot = fleet.spots[emptySpotNear(p)!]!;
+        key = 'KeyE';
+        text = `${tap ? 'Bring' : 'bring'} out a new ${aircraftType(spot.type)?.name ?? 'aircraft'}`;
       }
+    } else if (mode === 'passenger') {
+      const r = passenger.ride;
+      const low = passenger.position.y - groundHeight(passenger.position.x, passenger.position.z);
+      key = 'KeyE';
+      const who = r ? (multiplayer.nameOf(r.owner) ?? 'the pilot') : 'the pilot';
+      text = tap
+        ? low < 4
+          ? 'Get out'
+          : 'Jump out'
+        : `riding with ${who} · ${low < 4 ? 'E to get out' : 'E to jump out (skydive)'}`;
     } else if (mode === 'plane' || mode === 'heli') {
       const ctl = aircraftFor(mode);
       if (ctl.canExit) {
@@ -2431,6 +2650,9 @@ async function main(): Promise<void> {
       camera.updateProjectionMatrix();
     }
     multiplayer.update(dt, camera);
+    fleetSync.self = multiplayer.self;
+    fleetSync.update(camera.position);
+    if (mode === 'passenger') seatPassenger(dt);
     partyClock += dt;
     if (partyClock > 0.25) {
       partyClock = 0;
@@ -2625,7 +2847,7 @@ function poseFromUrl(params: URLSearchParams, frame: LocalFrame, spawn: Pose): P
   };
 }
 
-type Mode = 'fly' | 'ski' | 'glide' | 'ride' | 'sled' | 'plane' | 'heli' | 'skydive';
+type Mode = 'fly' | 'ski' | 'glide' | 'ride' | 'sled' | 'plane' | 'heli' | 'skydive' | 'passenger';
 const MODE_KEY = 'ski-sim.mode';
 /** A crashed aircraft's wreck is cleared away once you're this far from it (m). */
 const WRECK_GONE = 2500;
@@ -2639,7 +2861,8 @@ function loadMode(): Mode {
   const saved = localStorage.getItem(MODE_KEY);
   if (saved === 'sled') return 'sled';
   // In a plane or helicopter (or under a canopy): it's back at its airfield, you on skis.
-  if (saved === 'plane' || saved === 'heli' || saved === 'skydive') return 'ski';
+  if (saved === 'plane' || saved === 'heli' || saved === 'skydive' || saved === 'passenger')
+    return 'ski';
   return saved === 'ski' || saved === 'glide' || saved === 'ride' ? 'ski' : 'fly';
 }
 

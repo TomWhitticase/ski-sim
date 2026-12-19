@@ -120,7 +120,8 @@ export function pinchScale(
   return Math.min(max, Math.max(min, mppStart * (spreadStart / spread)));
 }
 
-export type TouchMode = 'fly' | 'ski' | 'glide' | 'ride' | 'sled' | 'plane' | 'heli' | 'skydive';
+export type TouchMode =
+  'fly' | 'ski' | 'glide' | 'ride' | 'sled' | 'plane' | 'heli' | 'skydive' | 'passenger';
 
 /**
  * The keys the stick holds down in each mode, on top of its analog axes (`Input.stickX/Y`,

@@ -6,7 +6,9 @@ import { type GameRules, sameRules } from '../game/rules';
 import { MultiplayerMenu } from '../ui/multiplayer-menu';
 import { activity } from '../ui/party-hud';
 import type { OtherRider } from '../lifts/ride';
+import type { AircraftParts } from '../controls/aircraft-model';
 import { Flag, type PlayerState, SLOT } from './codec';
+import type { FleetEvent, FleetReport, SharedFleet } from './fleet';
 import { type CarrierFrame, playerColour, RemotePlayers } from './remote-players';
 import {
   cleanName,
@@ -58,6 +60,14 @@ export interface MultiplayerSim {
   weather(): SharedWeather;
   /** Guest: the host's weather. */
   followWeather(weather: SharedWeather): void;
+  /** Your own aircraft for the party's fleet (spots taken, aircraft left about). */
+  fleetReport(): FleetReport;
+  /** The party's fleet arrived or changed. */
+  followFleet(fleet: SharedFleet): void;
+  /** Something was done to someone's aircraft. */
+  fleetEvent(e: FleetEvent): void;
+  /** An aircraft that isn't another player's flying one (yours, or one left about). */
+  aircraftOf(owner: number, type: string): AircraftParts | null;
 }
 
 /** How long a dropped guest keeps trying to get back into the party (ms). */
@@ -101,7 +111,13 @@ export class Multiplayer {
     autoHost = false,
   ) {
     this.name = loadName(localStorage);
-    this.remote = new RemotePlayers(sim.scene, sim.tags, sim.groundHeight, sim.carrierFrame);
+    this.remote = new RemotePlayers(
+      sim.scene,
+      sim.tags,
+      sim.groundHeight,
+      sim.carrierFrame,
+      sim.aircraftOf,
+    );
     this.menu = menu;
     menu.actions = {
       host: () => void this.start('host', makeRoomCode()),
@@ -213,6 +229,7 @@ export class Multiplayer {
       players: s?.names() ?? [],
       dots: this.remote.dots,
       modes: this.remote.modes,
+      seated: this.remote.seated,
     };
   }
 
@@ -233,6 +250,41 @@ export class Multiplayer {
       out.push({ seat: state.pose[c + 2]!, wins: p.player < self });
     }
     return out;
+  }
+
+  /** Your player number in a party (0 hosting), null out of one or not yet let in. */
+  get self(): number | null {
+    return this.session?.self ?? null;
+  }
+
+  /** Something you did to someone's aircraft: everyone hears it (you too). */
+  fleetEvent(e: FleetEvent): void {
+    this.session?.sendFleetEvent(e);
+  }
+
+  /** A player's aircraft of a type as drawn here (flown, or left about), if any. */
+  aircraft(owner: number, type: string): AircraftParts | null {
+    return this.session ? this.remote.aircraft(owner, type) : null;
+  }
+
+  /** Other passengers in an aircraft, and whether each keeps a seat over you. */
+  passengersIn(owner: number, type: string): { player: number; seat: number; wins: boolean }[] {
+    const self = this.session?.self ?? Infinity;
+    if (!this.session) return [];
+    return this.remote
+      .passengersIn(owner, type)
+      .filter((p) => p.player !== self)
+      .map((p) => ({ ...p, wins: p.player < self }));
+  }
+
+  /** Others flying an aircraft: who, which type, where and how fast. */
+  pilots(): { player: number; type: string; at: Vector3; speed: number }[] {
+    return this.session ? this.remote.pilots() : [];
+  }
+
+  /** A player's name. */
+  nameOf(player: number): string | null {
+    return this.session?.names().find((p) => p.player === player)?.name ?? null;
   }
 
   /** The weather changed (a new choice, or its data arrived): a host tells guests. */
@@ -324,6 +376,9 @@ export class Multiplayer {
         followRules: (r) => this.followRules(r),
         weather: () => this.sim.weather(),
         followWeather: (w) => this.sim.followWeather(w),
+        fleetReport: () => this.sim.fleetReport(),
+        followFleet: (f) => this.sim.followFleet(f),
+        fleetEvent: (e) => this.sim.fleetEvent(e),
       },
       {
         roster: () => {
