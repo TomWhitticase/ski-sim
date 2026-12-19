@@ -142,6 +142,13 @@ export class WeatherMenu extends OptionsTab {
     this.sync(true);
   }
 
+  /** Opening the tab loads the calendar (nothing is fetched while it's closed). */
+  override open(): void {
+    super.open();
+    if (this.weather.choice.mode === 'past') this.showMonthOf(this.weather.choice.date);
+    this.sync(true);
+  }
+
   /** In someone else's game the host sets the weather. */
   setLocked(hint: string | null): void {
     this.lockHint.textContent = hint ?? '';
@@ -272,7 +279,6 @@ export class WeatherMenu extends OptionsTab {
     const minute = Math.floor(this.clock.seconds / 60);
     const w = this.weather;
     if (!force && !this.isOpen) return;
-    if (w.choice.mode === 'past' && this.calYear === 0) this.showMonthOf(w.choice.date);
     if (!force && minute === this.shownMinute && w.version === this.shownVersion) {
       this.showConditions(w.conditions); // where you are moves on its own
       return;
@@ -288,7 +294,7 @@ export class WeatherMenu extends OptionsTab {
     this.calendarWrap.hidden = w.choice.mode !== 'past';
     this.timeRow.parentElement!.hidden = !w.on;
     this.hours.parentElement!.hidden = !w.day;
-    if (w.choice.mode === 'past') this.renderCalendar();
+    if (w.choice.mode === 'past' && this.calYear !== 0) this.renderCalendar();
     if (document.activeElement !== this.timeInput)
       this.timeInput.value = formatTime(this.clock.seconds);
     this.status.textContent = statusText(w);

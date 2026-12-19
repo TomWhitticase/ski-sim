@@ -3262,7 +3262,7 @@ body.touch .map-places {
     border-color 0.12s;
 }
 
-.weather-chip:hover:not(:disabled) {
+.weather-chip:not(.selected):hover:not(:disabled) {
   background: var(--hover);
 }
 

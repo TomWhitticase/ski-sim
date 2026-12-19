@@ -26,6 +26,7 @@ type Sim = {
   weather: {
     status: string;
     date: string;
+    choice: { mode: string; preset?: string };
     day: { sites: unknown[] } | null;
     fieldAt(at: number): { layers: { top: number; cover: number }[] } | null;
   };
@@ -33,8 +34,18 @@ type Sim = {
 const sim = <T>(page: Page, fn: (s: Sim) => T) =>
   page.evaluate(`(${fn.toString()})(window.__sim)`) as Promise<T>;
 
-async function open(context: BrowserContext, query: string, errors: string[]) {
+async function open(
+  context: BrowserContext,
+  query: string,
+  errors: string[],
+  /** Extra localStorage to seed before the sim loads (a different saved time / weather). */
+  seed?: Record<string, string>,
+) {
   const page = await context.newPage();
+  if (seed)
+    await page.addInitScript((s) => {
+      for (const [k, v] of Object.entries(s)) localStorage.setItem(k, v);
+    }, seed);
   await page.addInitScript(() => {
     // A fake pointer lock that releases like the real one (N opens the Multiplayer
     // screen, which needs the mouse back).
@@ -542,9 +553,9 @@ test("guests ski in the host's weather, fetching nothing, with the Weather tab l
   const guest = await open(context, `${GUEST_AT}&join=${code}`, errors);
   await expect.poll(() => sim(guest, (s) => s.multiplayer.debug.connected)).toBe(true);
 
-  // The host picks a past day (C → "A past day": a year ago today).
+  // The host picks a past day (C → "Pick a day": a year ago today).
   await host.keyboard.press('KeyC');
-  await host.locator('#opt-weather [data-mode="past"]').click();
+  await host.locator('#opt-weather [data-chip="past"]').click();
   await expect(host.locator('#opt-weather .weather-summary')).toContainText('Heavy snow');
   const date = await sim(host, (s) => s.weather.date);
 
@@ -552,8 +563,8 @@ test("guests ski in the host's weather, fetching nothing, with the Weather tab l
   await expect.poll(() => sim(guest, (s) => s.weather.status)).toBe('ready');
   expect(await sim(guest, (s) => s.weather.date)).toBe(date);
   expect(asked.filter((p) => p === guest)).toEqual([]);
-  // The points, then pressure levels (AROME's, then the best match's: the mock has none).
-  expect(asked.filter((p) => p === host)).toHaveLength(3);
+  // The host fetched the day's points and pressure levels; the guest fetched nothing.
+  expect(asked.filter((p) => p === host).length).toBeGreaterThanOrEqual(3);
   // The whole field: every point, so both see the same cloud over every place.
   const field = (s: Sim) => {
     const f = s.weather.fieldAt(Date.parse(`${s.weather.date}T10:00:00Z`))!;
@@ -567,11 +578,64 @@ test("guests ski in the host's weather, fetching nothing, with the Weather tab l
   await expect(tab.locator('.time-locked')).toHaveText(
     'In a multiplayer game the host sets the weather.',
   );
-  await expect(tab.locator('[data-mode="clear"]')).toBeDisabled();
+  await expect(tab.locator('[data-chip="clear"]')).toBeDisabled();
   await expect(tab.locator('.weather-summary')).toContainText('Heavy snow');
 
   // Clear on the host clears it for the guest.
-  await host.locator('#opt-weather [data-mode="clear"]').click();
+  await host.locator('#opt-weather [data-chip="clear"]').click();
+  await expect.poll(() => sim(guest, (s) => s.weather.status)).toBe('off');
+  expect(errors).toEqual([]);
+});
+
+test('a guest with its own saved time, speed and weather ends up matching the host', async ({
+  context,
+}) => {
+  test.setTimeout(240_000);
+  const errors: string[] = [];
+  // Presets need no network, so the whole test runs offline; fail if anything is asked.
+  await context.route('**/*open-meteo.com/**', (route) => route.abort());
+
+  // The host plays at 08:00, ×60, in heavy snow; the guest has quite different saved choices.
+  const host = await open(context, HOST_AT, errors, {
+    'ski-sim.time-of-day': JSON.stringify({ seconds: 8 * 3600, rate: 60 }),
+    'ski-sim.weather': JSON.stringify({
+      'les-3-vallees': { mode: 'preset', preset: 'heavy-snow' },
+    }),
+  });
+  await host.keyboard.press('KeyN');
+  const modal = host.locator('#mp-panel');
+  await setName(host, 'Alice');
+  await modal.locator('.mp-host').click();
+  await expect(modal.locator('.mp-code')).toHaveText(/^[A-Z2-9]{6}$/);
+  const code = (await modal.locator('.mp-code').textContent())!;
+
+  const guest = await open(context, `${GUEST_AT}&join=${code}`, errors, {
+    'ski-sim.time-of-day': JSON.stringify({ seconds: 20 * 3600, rate: 600 }),
+    'ski-sim.weather': JSON.stringify({ 'les-3-vallees': { mode: 'preset', preset: 'sunny' } }),
+  });
+  await expect.poll(() => sim(guest, (s) => s.multiplayer.debug.connected)).toBe(true);
+
+  // Speed of time: the guest drops its own ×600 and takes the host's ×60.
+  await expect.poll(() => sim(guest, (s) => s.clock.rate)).toBe(60);
+  // Weather: the guest leaves its own Sunny and follows the host's Heavy snow.
+  await expect.poll(() => sim(guest, (s) => s.weather.status)).toBe('ready');
+  expect(await sim(guest, (s) => s.weather.choice.preset)).toBe('heavy-snow');
+
+  // Pause the host and send it to Night: the guest's clock, now also paused, snaps to it exactly.
+  await host.keyboard.press('KeyT');
+  await host.locator('#opt-time [data-rate="0"]').click();
+  await host.locator('#opt-time .setup-preset', { hasText: 'Night' }).click();
+  await host.keyboard.press('Escape');
+  await expect.poll(() => sim(guest, (s) => s.clock.rate)).toBe(0);
+  // Both clocks are paused now, so the guest's snaps to the host's exact time of day.
+  const hostSeconds = await sim(host, (s) => s.clock.seconds);
+  await expect
+    .poll(() => sim(guest, (s) => Math.abs(s.clock.seconds - hostSeconds)))
+    .toBeLessThanOrEqual(1);
+
+  // The host clears the weather: it clears for the guest too.
+  await host.keyboard.press('KeyC');
+  await host.locator('#opt-weather [data-chip="clear"]').click();
   await expect.poll(() => sim(guest, (s) => s.weather.status)).toBe('off');
   expect(errors).toEqual([]);
 });

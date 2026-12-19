@@ -96,6 +96,26 @@ export function answer(url: URL, h: Hourly | ((p: Place) => Hourly), levels?: Le
   const lons = list('longitude');
   const elevations = list('elevation');
   const places = lats.map((lat, i) => ({ lat, lon: lons[i]!, elevation: elevations[i] ?? NaN }));
+  // The calendar asks for daily values (one point, a month): a made-up code and snow per day.
+  const daily = url.searchParams.get('daily');
+  if (daily) {
+    const days: string[] = [];
+    for (let t = start; t < end; t += 86_400_000) days.push(new Date(t).toISOString().slice(0, 10));
+    const d = days.length;
+    const out: Record<string, unknown> = { time: days };
+    for (const v of daily.split(',')) {
+      out[v] = Array.from({ length: d }, (_, i) =>
+        v === 'weather_code'
+          ? [0, 3, 71, 61][i % 4]
+          : v === 'snowfall_sum'
+            ? i % 4 === 2
+              ? 12
+              : 0
+            : 0,
+      );
+    }
+    return { daily: out };
+  }
   const vars = url.searchParams.get('hourly')!.split(',');
   if (vars.some((v) => v.endsWith('hPa'))) {
     return places.map((p) => {

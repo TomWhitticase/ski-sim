@@ -133,5 +133,11 @@ test('weather field: under a cloud ceiling and above it', async ({ page }) => {
   await page.screenshot({ path: 'test-results/weather/field-above-deck.png' });
   expect(above.inCloud).toBe(0);
   expect(above.overcast).toBeLessThan(0.3);
+
+  // Flying up into the deck's base: the ceiling softens and fades as you close on it rather
+  // than reading as a flat wall, and the billows blend (no square field-grid patches).
+  const near = await load(page, 'at=45.2985,6.5830,2650&heading=215&pitch=18');
+  await page.screenshot({ path: 'test-results/weather/field-approaching-cloud.png' });
+  expect(near.cloudTop).toBeGreaterThan(3000);
   expect(errors).toEqual([]);
 });
