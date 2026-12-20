@@ -169,6 +169,51 @@ export function drawnLines(road: Road): [number, number][][] {
   return road.drawn ?? [road.line];
 }
 
+/** Line ends within this (m) are treated as the same node (OSM splits a road at a node). */
+const JOIN_EPS = 1;
+/** Two line-ends at a node continue the road (their strips meet, so a round cap is redundant)
+ *  when their bodies point nearly opposite — within ~25° of straight through. */
+const COLLINEAR_DOT = -0.9;
+
+/** The unit direction from a line's endpoint back along the line (toward its body). */
+export function endAway(line: EN[], atStart: boolean): EN {
+  const n = line.length;
+  const [p, q] = atStart ? [line[0]!, line[1]!] : [line[n - 1]!, line[n - 2]!];
+  const [de, dn] = [q[0] - p[0], q[1] - p[1]];
+  const len = Math.hypot(de, dn) || 1;
+  return [de / len, dn / len];
+}
+
+const nodeKey = (p: EN): string => `${Math.round(p[0] / JOIN_EPS)},${Math.round(p[1] / JOIN_EPS)}`;
+
+/**
+ * Where drawn lines end, mapped node → the away-directions of every line-end meeting there.
+ * A round cap can be dropped at an end that another line continues straight through, since that
+ * neighbour's strip already covers the join (two stacked full-width discs there only overlap,
+ * z-fighting). Dead ends and sharp junctions aren't continued, so they keep their cap.
+ */
+export function endJoins(lines: EN[][]): Map<string, EN[]> {
+  const m = new Map<string, EN[]>();
+  for (const line of lines) {
+    if (line.length < 2) continue;
+    for (const atStart of [true, false]) {
+      const p = atStart ? line[0]! : line[line.length - 1]!;
+      const key = nodeKey(p);
+      (m.get(key) ?? m.set(key, []).get(key)!).push(endAway(line, atStart));
+    }
+  }
+  return m;
+}
+
+/** Is this line-end continued collinearly by another line at the same node (cap redundant)? */
+export function capRedundant(joins: Map<string, EN[]>, point: EN, away: EN): boolean {
+  const arr = joins.get(nodeKey(point));
+  if (!arr) return false;
+  // This end's own entry scores +1 against itself (never < COLLINEAR_DOT), so it's ignored;
+  // a collinear continuation scores ≈ −1.
+  return arr.some((a) => a[0] * away[0] + a[1] * away[1] < COLLINEAR_DOT);
+}
+
 /** A piece of a road's strip, ready to mesh: its points share a tile. */
 interface Strip {
   pts: EN[];
@@ -443,6 +488,8 @@ export interface RoadOptions {
 export class RoadNetwork {
   readonly root = new Group();
   private readonly tiles = new Map<string, Tile>();
+  /** Where drawn lines end, for dropping redundant caps at through-road joins. */
+  private readonly joins: Map<string, EN[]>;
   private readonly material: MeshStandardNodeMaterial;
   private readonly detailMaterial = new MeshStandardNodeMaterial({
     vertexColors: true,
@@ -458,6 +505,7 @@ export class RoadNetwork {
   ) {
     this.root.name = 'roads';
     this.material = createRoadMaterial(shading);
+    this.joins = endJoins(data.roads.flatMap((r) => drawnLines(r)));
     for (const road of data.roads) this.addRoad(road);
     for (const bank of data.snowbanks) {
       const mid = bank[Math.floor(bank.length / 2)]!;
@@ -498,6 +546,10 @@ export class RoadNetwork {
             pts.map(([e, n]) => this.ground(e, n)),
           ).map((h) => h + ROAD_LIFT)
         : null;
+      // Cap a true line end only where the road isn't continued straight through by another
+      // line there (a dead end or a sharp junction); a through-join's neighbour covers it.
+      const capS = !bridge && !capRedundant(this.joins, pts[0]!, endAway(pts, true));
+      const capE = !bridge && !capRedundant(this.joins, pts[pts.length - 1]!, endAway(pts, false));
       const ranges = chunks(pts.length);
       ranges.forEach(([i0, i1], k) => {
         const mid = pts[Math.floor((i0 + i1) / 2)]!;
@@ -508,8 +560,8 @@ export class RoadNetwork {
           half: road.width / 2,
           flags,
           deck: deck ? deck.slice(i0, i1 + 1) : null,
-          capStart: k === 0 && !bridge,
-          capEnd: k === ranges.length - 1 && !bridge,
+          capStart: k === 0 && capS,
+          capEnd: k === ranges.length - 1 && capE,
         });
       });
     }
