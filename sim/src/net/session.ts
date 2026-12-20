@@ -8,6 +8,16 @@ import {
 } from './codec';
 import type { SharedWeather } from '../env/weather-control';
 import { type GameRules, sanitizeRules } from '../game/rules';
+import {
+  EMPTY_FLEET,
+  type FleetEvent,
+  type FleetReport,
+  mergeFleet,
+  readEvent,
+  readFleet,
+  readReport,
+  type SharedFleet,
+} from './fleet';
 import { Interpolator } from './interpolation';
 import { advanceShared, cleanName, DEFAULT_NAME, MAX_PLAYERS, type SharedClock } from './room';
 import type { Transport } from './transport';
@@ -18,7 +28,7 @@ const shownName = (name: string) => cleanName(name) || DEFAULT_NAME;
 export type Role = 'host' | 'guest';
 
 /** Bump when the wire format changes, so mismatched builds refuse rather than garble. */
-export const NET_VERSION = 9;
+export const NET_VERSION = 10;
 /** States sent per second. */
 export const SEND_HZ = 12;
 /** A peer silent for this long has gone (ms). */
@@ -28,6 +38,9 @@ export const FIND_TIMEOUT = 20_000;
 /** Host → guests clock broadcast, and guest → host round-trip probe (ms). */
 const SYNC_INTERVAL = 1000;
 const PING_INTERVAL = 2000;
+/** How often the fleet is checked for changes to send (ms), and resent anyway. */
+const FLEET_CHECK = 400;
+const FLEET_RESEND = 4000;
 
 export type Control =
   | { t: 'hello'; v: number; role: Role; name: string; resort: string; since?: number }
@@ -41,6 +54,12 @@ export type Control =
   | { t: 'rules'; rules: GameRules }
   /** The host's weather: its choice, the date, and the data (guests fetch nothing). */
   | { t: 'weather'; weather: SharedWeather }
+  /** A guest's own aircraft (spots taken, aircraft left about), to the host. */
+  | { t: 'fleet-report'; report: FleetReport }
+  /** The party's aircraft, merged by the host from everyone's reports. */
+  | { t: 'fleet'; fleet: SharedFleet }
+  /** Something done to someone's aircraft (a spot refilled, a loose one claimed). */
+  | { t: 'fleet-event'; e: FleetEvent }
   | { t: 'end' }
   | { t: 'bye' }
   /** The host is leaving: the party carries on under the next host (no waiting). */
@@ -74,6 +93,12 @@ export interface SessionWorld {
   weather(): SharedWeather;
   /** Guest: the host's weather arrived (on joining, and whenever it changes). */
   followWeather(weather: SharedWeather): void;
+  /** Your own aircraft: spots you took, aircraft you left about. */
+  fleetReport(): FleetReport;
+  /** The party's aircraft (everyone's, yours included), whenever it changes. */
+  followFleet(fleet: SharedFleet): void;
+  /** Something was done to someone's aircraft (applied by everyone, the doer too). */
+  fleetEvent(e: FleetEvent): void;
 }
 
 export interface SessionEvents {
@@ -123,6 +148,13 @@ export class NetSession {
   /** Host: guests whose state arrived since the last batch. */
   private readonly fresh = new Set<number>();
   private readonly mine = createState();
+  /** Host: each player's fleet report (yours under 0); the merged fleet last sent. */
+  private readonly reports = new Map<number, FleetReport>();
+  private fleetJson = '';
+  private lastFleetCheck = -Infinity;
+  private lastFleetSend = -Infinity;
+  /** The party's fleet as last heard (the host's own merge on the host). */
+  fleet: SharedFleet = EMPTY_FLEET;
 
   constructor(
     private readonly transport: Transport,
@@ -189,6 +221,10 @@ export class NetSession {
       }
       if (now - this.lastSync > SYNC_INTERVAL) this.pushClock(now);
     }
+    if (now - this.lastFleetCheck > FLEET_CHECK) {
+      this.lastFleetCheck = now;
+      this.checkFleet(now);
+    }
     if (now - this.lastSend < 1000 / SEND_HZ) return;
     this.lastSend = now;
     this.world.sample(this.mine);
@@ -224,6 +260,48 @@ export class NetSession {
   pushWeather(): void {
     if (this.role !== 'host' || this.over || this.players.size === 0) return;
     this.transport.sendControl({ t: 'weather', weather: this.world.weather() });
+  }
+
+  /** Something you did to someone's aircraft: the host passes it to everyone. */
+  sendFleetEvent(e: FleetEvent): void {
+    if (this.over) return;
+    if (this.role === 'host') this.broadcastFleetEvent(e);
+    else if (this.host && this.self !== null)
+      this.transport.sendControl({ t: 'fleet-event', e }, this.host);
+  }
+
+  /** Send your fleet report (guest), or the merged fleet (host), if it changed. */
+  private checkFleet(now: number): void {
+    const mine = this.world.fleetReport();
+    if (this.role === 'guest') {
+      if (!this.host || this.self === null) return;
+      const json = JSON.stringify(mine);
+      if (json === this.fleetJson && now - this.lastFleetSend < FLEET_RESEND) return;
+      this.fleetJson = json;
+      this.lastFleetSend = now;
+      this.transport.sendControl({ t: 'fleet-report', report: mine }, this.host);
+      return;
+    }
+    this.reports.set(0, mine);
+    this.publishFleet();
+  }
+
+  /** Host: merge the reports; tell everyone if that changed the fleet. */
+  private publishFleet(): void {
+    for (const n of this.reports.keys())
+      if (n !== 0 && !this.players.has(n)) this.reports.delete(n);
+    const fleet = mergeFleet(this.reports);
+    const json = JSON.stringify(fleet);
+    if (json === this.fleetJson) return;
+    this.fleetJson = json;
+    this.fleet = fleet;
+    this.world.followFleet(fleet);
+    if (this.players.size > 0) this.transport.sendControl({ t: 'fleet', fleet });
+  }
+
+  private broadcastFleetEvent(e: FleetEvent): void {
+    this.world.fleetEvent(e);
+    if (this.players.size > 0) this.transport.sendControl({ t: 'fleet-event', e });
   }
 
   /** Your name changed: the host updates the roster. */
@@ -309,6 +387,7 @@ export class NetSession {
       this.transport.sendControl({ t: 'sync', clock: this.world.clock() }, peer);
       this.transport.sendControl({ t: 'rules', rules: this.world.rules() }, peer);
       this.transport.sendControl({ t: 'weather', weather: this.world.weather() }, peer);
+      this.transport.sendControl({ t: 'fleet', fleet: this.fleet }, peer);
       this.broadcastRoster();
       return;
     }
@@ -319,6 +398,16 @@ export class NetSession {
       this.transport.sendControl({ t: 'pong', at: m.at, clock: this.world.clock() }, peer);
     } else if (m.t === 'bye') {
       this.removeGuest(guest);
+    } else if (m.t === 'fleet-report') {
+      const report = readReport(m.report);
+      if (report) {
+        this.reports.set(guest.player, report);
+        this.publishFleet();
+      }
+    } else if (m.t === 'fleet-event') {
+      const e = readEvent(m.e);
+      // A claim is only ever made by the guest who sent it.
+      if (e && (e.kind !== 'claim' || e.by === guest.player)) this.broadcastFleetEvent(e);
     }
   }
 
@@ -367,6 +456,12 @@ export class NetSession {
       this.world.followRules(sanitizeRules(m.rules));
     } else if (m.t === 'weather') {
       if (m.weather && typeof m.weather === 'object') this.world.followWeather(m.weather);
+    } else if (m.t === 'fleet') {
+      this.fleet = readFleet(m.fleet);
+      this.world.followFleet(this.fleet);
+    } else if (m.t === 'fleet-event') {
+      const e = readEvent(m.e);
+      if (e) this.world.fleetEvent(e);
     } else if (m.t === 'end') {
       this.end('The host ended the game');
     } else if (m.t === 'handover') {
@@ -406,6 +501,9 @@ export class NetSession {
     this.players.delete(guest.player);
     this.fresh.delete(guest.player);
     this.broadcastRoster();
+    // Their aircraft go with them: their spots have aircraft again.
+    this.reports.delete(guest.player);
+    this.publishFleet();
   }
 
   private broadcastRoster(): void {

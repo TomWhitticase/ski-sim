@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { EVERYTHING_ON, type GameRules, REALISTIC } from '../game/rules';
 import type { PlayerState } from './codec';
 import type { SharedWeather } from '../env/weather-control';
+import type { FleetEvent, FleetReport, SharedFleet } from './fleet';
 import type { SharedClock } from './room';
 import { type Control, FIND_TIMEOUT, NetSession, PEER_TIMEOUT, type Role } from './session';
 import type { Transport } from './transport';
@@ -79,6 +80,11 @@ function player(
     weather: [] as SharedWeather[],
   };
   let x = 0;
+  const fleet: { report: FleetReport; heard: SharedFleet | null; events: FleetEvent[] } = {
+    report: { held: [], loose: [] },
+    heard: null,
+    events: [],
+  };
   const world = {
     resort: opts.resort ?? 'les-3-vallees',
     name: () => name,
@@ -93,6 +99,9 @@ function player(
     weather: () =>
       opts.weather ?? { choice: { mode: 'clear' as const }, date: '2026-02-15', day: null },
     followWeather: (w: SharedWeather) => log.weather.push(w),
+    fleetReport: () => fleet.report,
+    followFleet: (f: SharedFleet) => (fleet.heard = f),
+    fleetEvent: (e: FleetEvent) => fleet.events.push(e),
   };
   const transport = hub.join();
   const session = new NetSession(
@@ -113,7 +122,7 @@ function player(
     now,
     opts.since ?? clockNow,
   );
-  return { session, transport, log, move: (to: number) => (x = to) };
+  return { session, transport, log, fleet, move: (to: number) => (x = to) };
 }
 
 /** Advance time in frames, delivering messages each frame. */
@@ -126,6 +135,39 @@ function run(hub: ReturnType<typeof createHub>, sessions: NetSession[], ms: numb
 }
 
 describe('NetSession', () => {
+  it("shares the party's aircraft: everyone's spots and loose aircraft, and events", () => {
+    clockNow = 1000;
+    const hub = createHub();
+    const host = player(hub, 'host', 'Host');
+    const a = player(hub, 'guest', 'Ana');
+    const b = player(hub, 'guest', 'Ben');
+    const all = [host.session, a.session, b.session];
+    run(hub, all, 500);
+    const pose = [1, 2, 3, 0, 0, 0, 1];
+    host.fleet.report = { held: [2], loose: [] };
+    a.fleet.report = { held: [5], loose: [{ type: 'h125', status: 'parked', pose }] };
+    run(hub, all, 600);
+    for (const p of [host, a, b]) {
+      expect(p.fleet.heard!.held).toEqual([
+        [2, 0],
+        [5, 1],
+      ]);
+      expect(p.fleet.heard!.loose).toEqual([{ owner: 1, type: 'h125', status: 'parked', pose }]);
+    }
+    // Ben refills spot 5 and claims Ana's helicopter: everyone hears both, once.
+    b.session.sendFleetEvent({ kind: 'refill', spot: 5 });
+    b.session.sendFleetEvent({ kind: 'claim', owner: 1, type: 'h125', by: 2 });
+    // A claim made in someone else's name is refused.
+    b.session.sendFleetEvent({ kind: 'claim', owner: 0, type: 'pc6', by: 1 });
+    run(hub, all, 200);
+    for (const p of [host, a, b])
+      expect(p.fleet.events.map((e) => e.kind)).toEqual(['refill', 'claim']);
+    // Ana leaves: her spot has its aircraft back, her helicopter goes.
+    a.session.leave();
+    run(hub, [host.session, b.session], 600);
+    expect(b.fleet.heard).toEqual({ held: [[2, 0]], loose: [] });
+  });
+
   it('host and guests see each other through the host relay', () => {
     clockNow = 1000;
     const hub = createHub();

@@ -4,6 +4,7 @@ import type { AircraftControls } from '../controls/aircraft-controls';
 import { AIRCRAFT_TYPES } from '../controls/aircraft-types';
 import type { FlyControls } from '../controls/fly-controls';
 import type { GliderControls } from '../controls/glider-controls';
+import type { PassengerControls } from '../controls/passenger-controls';
 import type { SkierModel } from '../controls/ski-model';
 import type { SkiControls } from '../controls/ski-controls';
 import type { SkydiveControls } from '../controls/skydive-controls';
@@ -20,6 +21,7 @@ export interface AvatarSources {
   plane: AircraftControls;
   heli: AircraftControls;
   skydiver: SkydiveControls;
+  passenger: PassengerControls;
 }
 
 const UP = new Vector3(0, 1, 0);
@@ -106,6 +108,21 @@ export function sampleAvatar(mode: AvatarMode, src: AvatarSources, out: PlayerSt
     pose[SLOT.extra] = a.rpm;
     pose[SLOT.extra + 1] = a.kind === 'plane' ? a.flaps : a.load;
     pose[SLOT.carrier] = AIRCRAFT_TYPES.indexOf(a.type);
+  } else if (mode === 'passenger') {
+    // Where the aircraft is (as drawn here), and which seat of whose: receivers sit you in
+    // their own copy of it.
+    const r = src.passenger;
+    const ride = r.ride;
+    put(SLOT.position, r.position);
+    put(SLOT.velocity, r.velocity);
+    if (r.model.root.parent?.parent) putRotation(r.model.root.parent.parent.quaternion);
+    putModel(r.model);
+    out.flags |= Flag.Stowed;
+    if (ride) {
+      pose[SLOT.carrier] = ride.owner;
+      pose[SLOT.carrier + 1] = AIRCRAFT_TYPES.indexOf(ride.type);
+      pose[SLOT.carrier + 2] = ride.seat;
+    }
   } else if (mode === 'freefall' || mode === 'canopy') {
     // The body's orientation (pitched belly down, head down, or upright under the canopy).
     const d = src.skydiver;

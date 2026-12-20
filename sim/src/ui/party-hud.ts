@@ -30,6 +30,8 @@ export function activity(mode: string, run: string | null): string {
   if (mode === 'sled') return 'on a snowmobile';
   if (mode === 'plane') return 'flying a plane';
   if (mode === 'heli') return 'flying a helicopter';
+  if (mode === 'passenger') return 'a passenger';
+  if (mode === 'freefall' || mode === 'canopy') return 'skydiving';
   return run ? `skiing ${run}` : 'skiing';
 }
 

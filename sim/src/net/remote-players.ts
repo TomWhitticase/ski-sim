@@ -11,6 +11,7 @@ import {
 import { type AircraftParts, animateAircraft, createAircraft } from '../controls/aircraft-model';
 import { AIRCRAFT_TYPES, type AircraftType, H125, PC6 } from '../controls/aircraft-types';
 import { Drone } from '../controls/drone-model';
+import type { FxSource } from '../fx/aircraft-fx';
 import { createGliderRig, type GliderRig, poseGlider } from '../controls/glider-controls';
 import { SkierModel } from '../controls/ski-model';
 import { createSkydiveRig, poseSkydiver, type SkydiveRig } from '../controls/skydive-controls';
@@ -132,7 +133,10 @@ class RemoteAvatar {
       this.position.y = Math.max(this.position.y, groundHeight(this.position.x, this.position.z));
     }
 
-    const skier = mode === 'ski' || mode === 'ride' ? (this.skier ??= this.addSkier()) : null;
+    const skier =
+      mode === 'ski' || mode === 'ride' || mode === 'passenger'
+        ? (this.skier ??= this.addSkier())
+        : null;
     const glider = mode === 'glide' ? (this.glider ??= this.addGlider()) : null;
     const sled = mode === 'sled' ? (this.sled ??= this.addSled()) : null;
     const flying = mode === 'plane' || mode === 'heli';
@@ -167,7 +171,13 @@ class RemoteAvatar {
     }
 
     let tagHeight = TAG_HEIGHT;
-    if (skier) {
+    if (skier && mode === 'passenger') {
+      // Seated by `seat`, once every aircraft has been placed this frame.
+      skier.setSnowboard(false);
+      skier.setStowed(true);
+      skier.setFlyingDrone(false);
+      tagHeight = AIRCRAFT_TAG_HEIGHT;
+    } else if (skier) {
       skier.root.position.copy(this.position);
       skier.root.quaternion.copy(this.rotation);
       skier.setSnowboard((flags & Flag.Snowboard) !== 0);
@@ -218,6 +228,36 @@ class RemoteAvatar {
     this.head.y += tagHeight;
   }
 
+  /**
+   * A passenger: sit in the seat they say of whichever copy of that aircraft this browser
+   * draws (`parts`), so they move exactly with it. Hidden if it isn't here.
+   */
+  seat(parts: AircraftParts | null): void {
+    const skier = this.skier;
+    if (!skier) return;
+    const pose = this.state.pose;
+    const seat = parts?.seats[pose[SLOT.carrier + 2]!] ?? null;
+    skier.root.visible = !!seat;
+    if (!seat || !parts) return;
+    parts.root.updateMatrixWorld(true);
+    seat.matrixWorld.decompose(skier.root.position, skier.root.quaternion, this.spirit);
+    skier.root.scale.set(1, 1, 1);
+    skier.apply(this.stance, this.up.set(0, 1, 0));
+    this.head.copy(skier.root.position);
+    this.head.y += 1.6;
+  }
+
+  /** Where their skier is drawn (world), for tests. */
+  get skierAt(): Vector3 | null {
+    return this.skier?.root.visible ? this.skier.root.position : null;
+  }
+
+  /** The aircraft they're flying as drawn here, if it's this type. */
+  flying(type: string): AircraftParts | null {
+    const a = this.aircraft;
+    return a?.parts.root.visible && a.type.id === type ? a.parts : null;
+  }
+
   private addSkier(): SkierModel {
     const skier = new SkierModel();
     skier.setJacket(playerColour(this.player));
@@ -261,6 +301,23 @@ class RemoteAvatar {
     parts.seat.add(pilot.root);
     this.root.add(parts.root);
     return { parts, pilot, type };
+  }
+
+  /** Their aircraft for the effects (glows, blown snow), while they're flying one. */
+  get fx(): FxSource | null {
+    const a = this.aircraft;
+    if (!a?.parts.root.visible) return null;
+    const p = this.state.pose;
+    return {
+      parts: a.parts,
+      type: a.type,
+      rpm: p[SLOT.extra]!,
+      load: a.type.kind === 'heli' ? p[SLOT.extra + 1]! : Math.min(1, p[SLOT.extra]!),
+      lightsOn: true,
+      velocity: this.velocity,
+      impact: 0,
+      time: this.time,
+    };
   }
 
   /** Their plane or helicopter, while they're flying one: its kind, revs and power. */
@@ -307,7 +364,42 @@ export class RemotePlayers {
     private readonly tags: HTMLElement,
     private readonly groundHeight: (x: number, z: number) => number,
     private readonly carrierFrame: CarrierFrame,
+    /** An aircraft that isn't another player's flying one: yours, or one left about. */
+    private readonly aircraftOf: (owner: number, type: string) => AircraftParts | null = () => null,
   ) {}
+
+  /** A player's aircraft of this type as drawn here: flown by them, or left about. */
+  aircraft(owner: number, type: string): AircraftParts | null {
+    const a = this.avatars.get(owner);
+    return (a?.visible ? a.flying(type) : null) ?? this.aircraftOf(owner, type);
+  }
+
+  /** Passengers in an aircraft (its owner and type): their seats and player numbers. */
+  passengersIn(owner: number, type: string): { player: number; seat: number }[] {
+    const out: { player: number; seat: number }[] = [];
+    for (const a of this.avatars.values()) {
+      const p = a.state.pose;
+      if (!a.visible || a.state.mode !== 'passenger' || p[SLOT.carrier] !== owner) continue;
+      if (AIRCRAFT_TYPES[p[SLOT.carrier + 1]!]?.id !== type) continue;
+      out.push({ player: a.player, seat: p[SLOT.carrier + 2]! });
+    }
+    return out;
+  }
+
+  /** Others flying a plane or helicopter: who, which type, where and how fast. */
+  pilots(): { player: number; type: string; at: Vector3; speed: number }[] {
+    const out: { player: number; type: string; at: Vector3; speed: number }[] = [];
+    for (const a of this.avatars.values()) {
+      const air = a.visible ? a.flyingAircraft : null;
+      if (!air) continue;
+      const type = AIRCRAFT_TYPES[a.state.pose[SLOT.carrier]!];
+      if (!type) continue;
+      const v = a.state.pose;
+      const speed = Math.hypot(v[SLOT.velocity]!, v[SLOT.velocity + 1]!, v[SLOT.velocity + 2]!);
+      out.push({ player: a.player, type: type.id, at: air.root.position, speed });
+    }
+    return out;
+  }
 
   /** Positions for the minimap and world map: (east, north), colour and name. */
   get dots(): { east: number; north: number; colour: string; name: string }[] {
@@ -323,6 +415,13 @@ export class RemotePlayers {
   /** What each player is doing (ski, glide, sled...), for tests. */
   get modes(): string[] {
     return [...this.avatars.values()].filter((a) => a.visible).map((a) => a.state.mode);
+  }
+
+  /** Passengers and where their seated skier is drawn (world), for tests. */
+  get seated(): { player: number; at: number[] }[] {
+    return [...this.avatars.values()]
+      .filter((a) => a.visible && a.state.mode === 'passenger' && a.skierAt)
+      .map((a) => ({ player: a.player, at: a.skierAt!.toArray() }));
   }
 
   /** What a player is doing (avatar mode; 'fly' out of body too), if they've been seen. */
@@ -359,6 +458,16 @@ export class RemotePlayers {
     return best;
   }
 
+  /** Everyone's aircraft, for the effects round them. */
+  aircraftFx(): FxSource[] {
+    const out: FxSource[] = [];
+    for (const a of this.avatars.values()) {
+      const f = a.visible ? a.fx : null;
+      if (f) out.push(f);
+    }
+    return out;
+  }
+
   /** Where a player is (world), if they've been seen. */
   positionOf(player: number): Vector3 | null {
     const a = this.avatars.get(player);
@@ -383,6 +492,13 @@ export class RemotePlayers {
       avatar.visible = p.interp.sample(now, avatar.state);
       avatar.root.visible = avatar.visible;
       if (avatar.visible) avatar.pose(dt, this.groundHeight, this.carrierFrame);
+    }
+    // Passengers after everyone's aircraft is where it is this frame.
+    for (const a of this.avatars.values()) {
+      if (!a.visible || a.state.mode !== 'passenger') continue;
+      const p = a.state.pose;
+      const type = AIRCRAFT_TYPES[p[SLOT.carrier + 1]!];
+      a.seat(type ? this.aircraft(p[SLOT.carrier]!, type.id) : null);
     }
     this.updateTags(camera);
   }

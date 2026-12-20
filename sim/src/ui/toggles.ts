@@ -3,7 +3,8 @@ import { PRESETS, type Preset } from './presets';
 import type { Entry } from './registry';
 
 /** The game's mode, as far as the registry cares (main.ts's `Mode`). */
-export type PlayMode = 'fly' | 'ski' | 'glide' | 'ride' | 'sled' | 'plane' | 'heli' | 'skydive';
+export type PlayMode =
+  'fly' | 'ski' | 'glide' | 'ride' | 'sled' | 'plane' | 'heli' | 'skydive' | 'passenger';
 
 /** Options tabs the menu entries open (each toggles its tab, as its hotkey always has). */
 export type TabName =
