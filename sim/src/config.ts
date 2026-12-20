@@ -16,8 +16,8 @@ export const SIM_DAY = {
   /** YYYY-MM-DD: `BLUEBIRD_DATE`, or the weather's day. */
   date: BLUEBIRD_DATE,
   utcOffsetHours: 1,
-  /** Seconds after midnight. */
-  startTime: 11 * 3600,
+  /** Seconds after midnight: midday for a fresh player (the clock starts paused). */
+  startTime: 12 * 3600,
 };
 
 /** The instant for a time of day (seconds after local midnight) on `SIM_DAY`. */

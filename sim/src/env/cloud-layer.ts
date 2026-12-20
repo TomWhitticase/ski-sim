@@ -39,6 +39,9 @@ const LINEAR = 0.06;
 const SNAP = 200;
 /** Lumps on the top and the base (m). */
 const BILLOW = 70;
+/** Clouds fade out within this of the camera (m), so you fly into fog, not a wall. */
+const NEAR_GONE = 150;
+const NEAR_FULL = 850;
 
 /** A grid coordinate (-1..1) as metres from the centre: fine near it, coarse far out. */
 export function gridOffset(u: number): number {
@@ -49,6 +52,8 @@ export class CloudDeck {
   private readonly top: Mesh;
   private readonly base: Mesh;
   private readonly drift = uniform(vec2(0, 0));
+  /** Daylight 0..1: lifts the underside so a ceiling isn't a dark grey slab by day. */
+  private readonly dayLight = uniform(1);
   private readonly centre = { x: Number.NaN, z: Number.NaN };
   private visible = false;
 
@@ -62,9 +67,10 @@ export class CloudDeck {
     }
     // Lit cloud is as bright as the snow it shades (tone mapping brings it back to white).
     this.top = this.mesh(index, 1, new Color(1.3, 1.3, 1.32), 'cloud-top');
-    // The base faces down: the same triangles wound the other way.
+    // The base faces down: the same triangles wound the other way. A lighter grey, and lit
+    // from itself by day, so looking up at a ceiling doesn't read as near-black.
     const down = index.map((_, k) => index[k - (k % 3) + 2 - (k % 3)]!);
-    this.base = this.mesh(down, -1, new Color(0xc4c9d1), 'cloud-base');
+    this.base = this.mesh(down, -1, new Color(0xd6dae1), 'cloud-base');
     scene.add(this.top, this.base);
   }
 
@@ -80,25 +86,52 @@ export class CloudDeck {
     g.setAttribute('clear', new BufferAttribute(new Float32Array(N * N), 1));
     const material = new MeshLambertNodeMaterial({ transparent: true, depthWrite: false });
     const xz = positionWorld.xz;
-    // Billows: the top heaves up, the base hangs down.
-    const lump = mx_fractal_noise_float(vec3(xz.mul(1 / 1600), float(up)), 2);
+    const drifted = xz.add(this.drift);
+    // Billows: domain-warped and multi-scale, so the surface heaves in varied, rounded
+    // lumps rather than one smooth sheet. The top rises, the base hangs down.
+    const warp = mx_fractal_noise_float(vec3(xz.mul(1 / 3000), float(up)), 2).mul(260);
+    const lump = mx_fractal_noise_float(vec3(xz.add(vec2(warp, warp)).mul(1 / 1500), float(up)), 3);
     material.positionNode = positionLocal.add(vec3(0, lump.mul(BILLOW * up), 0));
-    const n = mx_fractal_noise_float(vec3(xz.add(this.drift).mul(1 / 900), float(0.5)), 4)
+    // Cloudiness: fine detail over a coarse modulation (drifting), so broken cloud breaks up
+    // into natural clumps instead of the field grid's straight edges.
+    const fine = mx_fractal_noise_float(vec3(drifted.mul(1 / 1000), float(0.5)), 4)
       .mul(0.5)
-      .add(0.5)
-      .clamp(0, 1);
+      .add(0.5);
+    const coarse = mx_fractal_noise_float(vec3(drifted.mul(1 / 4200), float(1.5)), 2)
+      .mul(0.5)
+      .add(0.5);
+    const density = fine.mul(0.68).add(coarse.mul(0.32)).clamp(0, 1);
     const cover = attribute<'float'>('cover');
-    const holes = smoothstep(cover.oneMinus().sub(0.18), cover.oneMinus().add(0.18), n);
-    const ground = smoothstep(0, 60, attribute<'float'>('clear'));
+    // A soft, slightly asymmetric edge: cover ramps between coarse field points no longer
+    // read as hard square patches, and holes feather out rather than cut.
+    const holes = smoothstep(cover.oneMinus().sub(0.3), cover.oneMinus().add(0.24), density);
+    const ground = smoothstep(0, 80, attribute<'float'>('clear'));
     const reach = smoothstep(CLOUD_RADIUS, CLOUD_RADIUS * 0.7, length(xz.sub(cameraPosition.xz)));
-    material.opacityNode = holes.mul(ground).mul(reach);
+    // Fade out close to the camera, so flying up to the deck dissolves it into fog instead
+    // of a flat wall hanging in front of you.
+    const near = smoothstep(NEAR_GONE, NEAR_FULL, length(positionWorld.sub(cameraPosition)));
+    material.opacityNode = holes.mul(ground).mul(reach).mul(near);
     // Brighter on the heaps, shaded in the hollows.
-    material.colorNode = vec3(colour.r, colour.g, colour.b).mul(n.sub(0.5).mul(0.35).add(0.85));
+    const shade = density.sub(0.5).mul(0.3).add(0.9);
+    const rgb = vec3(colour.r, colour.g, colour.b);
+    material.colorNode = rgb.mul(shade);
+    // The underside carries a soft self-glow by day, so a ceiling of cloud reads as bright
+    // overcast grey, not a dark slab the lights never reach from below. (emissiveNode lives
+    // on NodeMaterial; the Lambert subtype's types don't list it.)
+    if (up < 0)
+      (material as unknown as { emissiveNode: unknown }).emissiveNode = rgb
+        .mul(shade)
+        .mul(this.dayLight.mul(0.42));
     const mesh = new Mesh(g, material);
     mesh.name = name;
     mesh.frustumCulled = false;
     mesh.visible = false;
     return mesh;
+  }
+
+  /** How bright it is out (0 night … 1 day): lifts the underside's self-glow. */
+  setDaylight(day: number): void {
+    (this.dayLight as unknown as { value: number }).value = Math.min(1, Math.max(0, day));
   }
 
   /** Clouds drift with the wind (m/s, world x east and z south) over `dt` seconds. */
