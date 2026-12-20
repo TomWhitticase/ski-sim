@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  capRedundant,
   chunks,
   deckHeights,
   densify,
   depthBias,
   drawnLines,
+  endAway,
+  endJoins,
   ROAD_BANK,
   roadSolids,
   SNOW_POLE,
@@ -183,5 +186,50 @@ describe('roadSolids', () => {
     expect(bank.top).toBeCloseTo(100 + ROAD_BANK.height - 0.2);
     const pole = solids[3]!;
     expect(pole.top).toBe(100 + SNOW_POLE.height);
+  });
+});
+
+describe('cap dedup at through-road joins', () => {
+  type EN = [number, number];
+  const A: EN[] = [
+    [0, 0],
+    [100, 0],
+  ]; // ends at (100,0) heading +east
+  const B: EN[] = [
+    [100, 0],
+    [200, 0],
+  ]; // starts at (100,0) heading +east — a collinear continuation of A
+  const C: EN[] = [
+    [100, 0],
+    [100, 100],
+  ]; // starts at (100,0) heading +north — a right-angle junction
+
+  it('endAway points back along the line from the chosen end', () => {
+    expect(endAway(A, false)).toEqual([-1, 0]); // from (100,0) back toward (0,0)
+    expect(endAway(A, true)).toEqual([1, 0]); // from (0,0) back toward (100,0)
+    expect(endAway(C, true)).toEqual([0, 1]);
+  });
+
+  it('drops a cap where another line continues straight through the node', () => {
+    const joins = endJoins([A, B]);
+    // A's end and B's start sit at the same node, bodies opposite → both redundant.
+    expect(capRedundant(joins, [100, 0], endAway(A, false))).toBe(true);
+    expect(capRedundant(joins, [100, 0], endAway(B, true))).toBe(true);
+  });
+
+  it('keeps a cap at a dead end and at a sharp (right-angle) junction', () => {
+    expect(capRedundant(endJoins([A]), [100, 0], endAway(A, false))).toBe(false); // lone dead end
+    // A ends due-east into C which heads due-north: a 90° junction, not a continuation.
+    const joins = endJoins([A, C]);
+    expect(capRedundant(joins, [100, 0], endAway(A, false))).toBe(false);
+    expect(capRedundant(joins, [100, 0], endAway(C, true))).toBe(false);
+  });
+
+  it('matches nodes within the join epsilon (OSM split not pixel-exact)', () => {
+    const B2: EN[] = [
+      [100.4, 0],
+      [200, 0],
+    ];
+    expect(capRedundant(endJoins([A, B2]), [100, 0], endAway(A, false))).toBe(true);
   });
 });

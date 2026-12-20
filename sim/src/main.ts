@@ -44,7 +44,7 @@ import { surfaceNormal } from './controls/ski-physics';
 import { skidAmount, sprayRate, trailWidth } from './fx/intensity';
 import { SnowSpray } from './fx/snow-spray';
 import { SLED_TRENCH, SnowTrails } from './fx/snow-trails';
-import { GliderControls } from './controls/glider-controls';
+import { canLaunchGlider, GliderControls } from './controls/glider-controls';
 import { AircraftControls, type AircraftTerrain, BOARD_RANGE } from './controls/aircraft-controls';
 import { approachCue, landingEnds } from './controls/approach-guide';
 import type { AircraftParts } from './controls/aircraft-model';
@@ -149,12 +149,12 @@ import { createEntries, type TabName, type ToggleDeps, touchTools } from './ui/t
 import { RulesMenu } from './ui/rules-menu';
 import { applyDisplay, displaySettings, loadDisplay, saveDisplay } from './ui/display-settings';
 import {
+  applyGraphics,
   graphics,
   isGraphicsPreset,
   loadGraphics,
   saveGraphics,
   setGraphicsPreset,
-  terrainDetailFor,
 } from './render/graphics';
 import { GraphicsMenu } from './ui/graphics-menu';
 import { Hud } from './ui/hud';
@@ -260,14 +260,15 @@ async function main(): Promise<void> {
   );
   // Set once, from the device it started on: phones get lighter rendering.
   const quality = qualityFor(touch.kind === 'touch', window.devicePixelRatio);
-  // Graphics preset (Options → Graphics): the device tier picks the hardware budget above;
-  // the saved preset lays the look on top (terrain detail today). Read before the terrain
-  // material is built. `?graphics=fast|default|fancy` overrides the saved choice for this load.
+  // Graphics preset (Options → Graphics): the device tier picks the hardware budget above; the
+  // saved preset lays the look on top (terrain detail) and, for Fast, trims shadows, render scale
+  // and LOD below the device budget. Read before the renderer, shadows and terrain are set up, so
+  // the whole preset applies at world load. `?graphics=fast|default|fancy` overrides for this load.
   const graphicsMobile = touch.kind === 'touch';
   loadGraphics(localStorage);
   const graphicsParam = params.get('graphics');
   if (isGraphicsPreset(graphicsParam)) setGraphicsPreset(graphicsParam);
-  quality.terrainDetail = terrainDetailFor(graphics.terrainDetail, graphicsMobile);
+  Object.assign(quality, applyGraphics(quality, graphics, graphicsMobile));
   // Ski areas come from the pipeline's index.
   const resorts = await fetchJson<{ resorts: ResortEntry[] }>(`${DATA_URL}resorts.json`)
     .then((r) => r.resorts)
@@ -1089,6 +1090,23 @@ async function main(): Promise<void> {
                 : mode === 'passenger'
                   ? passenger.position
                   : fly.position;
+  /** The current mode's velocity (world m/s). Momentum carries across mode switches. */
+  const modeVelocity = (): Vector3 =>
+    mode === 'ski'
+      ? ski.velocity
+      : mode === 'glide'
+        ? glider.velocity
+        : mode === 'ride'
+          ? ride.velocity
+          : mode === 'sled'
+            ? sled.velocity
+            : mode === 'plane' || mode === 'heli'
+              ? aircraftFor(mode).velocity
+              : mode === 'skydive'
+                ? skydiver.velocity
+                : mode === 'passenger'
+                  ? passenger.velocity
+                  : fly.currentVelocity;
   const spawn: Pose = { ...manifest.spawn, pitch: -8 };
   const inBounds = (p: Pose) =>
     p.east > farExtent.west + 500 &&
@@ -1532,23 +1550,7 @@ async function main(): Promise<void> {
     // Ski and glide poses track the feet; fly mode's is the eye.
     const eye = mode === 'fly' ? pose : { ...pose, altitude: pose.altitude + EYE_HEIGHT };
     // Momentum carries across every switch (fly → glide, ski → glide, glide → ski...).
-    const velocity = (
-      mode === 'ski'
-        ? ski.velocity
-        : mode === 'glide'
-          ? glider.velocity
-          : mode === 'ride'
-            ? ride.velocity
-            : mode === 'sled'
-              ? sled.velocity
-              : mode === 'plane' || mode === 'heli'
-                ? aircraftFor(mode).velocity
-                : mode === 'skydive'
-                  ? skydiver.velocity
-                  : mode === 'passenger'
-                    ? passenger.velocity
-                    : fly.currentVelocity
-    ).clone();
+    const velocity = modeVelocity().clone();
     if (mode === 'ride') ride.leave();
     if (mode === 'passenger') {
       // Out of your seat's door.
@@ -1998,7 +2000,15 @@ async function main(): Promise<void> {
     paraglider: () => {
       // Deploy the paraglider (keeping your momentum), or drop it and ski.
       if (mode === 'glide') setMode('ski');
-      else if (allowed('paraglider')) setMode('glide');
+      else if (allowed('paraglider')) {
+        // A wing won't inflate from a near-stop on the flat (it just sinks straight back
+        // onto the snow): say so rather than silently re-landing.
+        const at = whereAmI();
+        const v = modeVelocity();
+        if (canLaunchGlider(at.y - groundHeight(at.x, at.z), Math.hypot(v.x, v.z)))
+          setMode('glide');
+        else partyHud.notify('Too slow to launch the paraglider');
+      }
     },
     snowmobile: () => {
       // Get on a snowmobile (keeping your momentum), or step off it onto your skis.

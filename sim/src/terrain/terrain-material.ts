@@ -97,6 +97,8 @@ export interface RoadShading {
 
 /** Far asphalt, seen from beyond the road meshes' range. */
 const ROAD_FAR = vec3(0.1, 0.105, 0.11);
+/** How far a cleared road pushes the slope-rock onset back, so its benched banks hold snow. */
+const ROAD_SNOW_HOLD = 0.2;
 
 /** Land cover on its own grid: R tree cover, G bare rock, B 0.5 + ½ ice − ½ water. */
 export interface LandCoverShading {
@@ -220,6 +222,16 @@ export function createTerrainMaterial(
         .mul(0.05)
         .mul(nearFade([45, 160])),
     );
+  }
+  // A ploughed road and its cut/fill banks are packed snow and slush, not bare rock. Benching a
+  // road level into a steep hillside leaves cut banks around 40° (pipeline TAN_CUT), which the
+  // slope-rock onset above (~39°+) would otherwise shade as a brown scar up the bank. Push the
+  // onset back within a cleared road's footprint and the ~8 m bleed of the road grid around it
+  // (which covers the banks); zero everywhere else, so no other terrain is touched. The snow (G)
+  // channel is included harmlessly — flat snow roads are never rock-steep.
+  if (roadCover) {
+    const roadNear = smoothstep(0.04, 0.3, roadCover.r.add(roadCover.g));
+    rockShift = rockShift.sub(roadNear.mul(ROAD_SNOW_HOLD));
   }
   const rock = smoothstep(0.22, 0.32, rockShift).mul(water.oneMinus());
   /** Snow (not rock / water / forest): where the extra snow detail belongs. */

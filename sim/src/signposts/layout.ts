@@ -33,14 +33,28 @@ export function bladeTitle(b: Blade): string {
   if (b.name) return b.name;
   const type = b.type ?? 'downhill';
   if (type !== 'downhill') return RUN_TYPES[type].name;
+  // Unnamed downhill run: lead with where it goes rather than a bare "Blue run" — the
+  // difficulty still reads from the blade's colour (and the number badge, if any).
+  if (b.to) return b.to;
   const d = DIFFICULTY[(b.difficulty || 2) as keyof typeof DIFFICULTY];
   return `${d.name} run`;
 }
 
-/** The small line under the title: "Lift", or "to <destination>", else nothing. */
+/** The small line under the title: "Lift", or "to <destination>" when that isn't the title. */
 export function bladeSub(b: Blade): string {
   if (b.kind === 'lift') return 'Lift';
-  return b.to ? `to ${b.to}` : '';
+  return b.to && b.to !== bladeTitle(b) ? `to ${b.to}` : '';
+}
+
+/**
+ * The run number for a badge: a trimmed, non-empty `ref`, else null. Used everywhere a badge
+ * is drawn, so an unnamed run never gets an empty number pill — its colour (and destination)
+ * carry it instead.
+ */
+export function bladeRef(b: Blade): string | null {
+  if (b.kind === 'lift') return null;
+  const r = b.ref?.trim();
+  return r ? r : null;
 }
 
 /** A fingerpost blade points left (−1), right (+1) or straight on (0, a centred plate). */

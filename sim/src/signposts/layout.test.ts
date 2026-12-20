@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   type Blade,
   bladeColour,
+  bladeRef,
   bladeSide,
   bladeSub,
   bladeTitle,
@@ -29,15 +30,30 @@ describe('bladeColour', () => {
 });
 
 describe('bladeTitle / bladeSub', () => {
-  it('prefers the name, else a difficulty-named fallback', () => {
+  it('prefers the name, then the destination, else a difficulty-named fallback', () => {
     expect(bladeTitle(piste({ name: 'Bellecombe' }))).toBe('Bellecombe');
+    // Unnamed run with a known destination: lead with where it goes, not "Red run".
+    expect(bladeTitle(piste({ difficulty: 3, to: 'Les Menuires' }))).toBe('Les Menuires');
     expect(bladeTitle(piste({ difficulty: 3 }))).toBe('Red run');
     expect(bladeTitle(piste({ difficulty: 1 }))).toBe('Green run');
   });
-  it('subtitle is the destination for runs and "Lift" for lifts', () => {
-    expect(bladeSub(piste({ to: 'Toura' }))).toBe('to Toura');
+  it('subtitle is the destination for named runs, "Lift" for lifts, and nothing when the destination is already the title', () => {
+    expect(bladeSub(piste({ name: 'Bellecombe', to: 'Toura' }))).toBe('to Toura');
     expect(bladeSub(piste())).toBe('');
+    // Unnamed run whose title is the destination: don't repeat it as "to X".
+    expect(bladeSub(piste({ to: 'Toura' }))).toBe('');
     expect(bladeSub({ kind: 'lift', name: 'X', rel: 0 })).toBe('Lift');
+  });
+});
+
+describe('bladeRef', () => {
+  it('gives a trimmed ref, else null (never an empty badge)', () => {
+    expect(bladeRef(piste({ ref: '7' }))).toBe('7');
+    expect(bladeRef(piste({ ref: '  12 ' }))).toBe('12');
+    expect(bladeRef(piste({ ref: '   ' }))).toBe(null);
+    expect(bladeRef(piste({ ref: '' }))).toBe(null);
+    expect(bladeRef(piste())).toBe(null);
+    expect(bladeRef({ kind: 'lift', name: 'X', rel: 0 })).toBe(null);
   });
 });
 
