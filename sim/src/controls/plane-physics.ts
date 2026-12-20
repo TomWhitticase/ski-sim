@@ -80,6 +80,18 @@ export interface PlaneState {
   /** Rate the flight path turns in the pitch plane (rad/s), feeding the pitch control. */
   pathRate: number;
   mass: number;
+  /**
+   * The gear's springs (visual): how far the airframe sits above (+) or below (-) its
+   * static height on the wheels (m), and how fast that's changing (m/s). Bumps and
+   * touchdowns set it bouncing; the physics' contact point (`position`) doesn't move.
+   */
+  strut: number;
+  strutRate: number;
+  /**
+   * The ground plane under the wheels, smoothed by the springs (world normal); zero until
+   * the first step on the ground reads it back from the attitude (after a placement).
+   */
+  gearNormal: Vector3;
 }
 
 /** How long a crash lasts before you're put back upright (s). */
@@ -89,6 +101,21 @@ const MAX_STEP = 1 / 120;
 /** Dynamic pressure for full control authority (Pa, ~30 m/s at sea level). */
 const AUTHORITY_Q = 550;
 const G = 9.81;
+/**
+ * Rolling, the nose never turns faster than the tyres can hold sideways: the yaw rate is
+ * capped so the turn's sideways pull stays under this share of their grip (no spin-outs).
+ */
+const TURN_GRIP = 0.7;
+/** Sideways grip of the tyres (g): on tarmac, and on snow. */
+const SIDE_GRIP = { paved: 0.6, snow: 0.35 };
+/** The gear's springs: natural frequency (rad/s), damping ratio and travel (m). */
+const STRUT = { omega: 13, damping: 0.45, travel: 0.22 };
+/** How quickly the attitude follows the ground under the wheels (1/s): the springs soak up ruts. */
+const GEAR_FOLLOW = 9;
+/** Each tyre rests on its footprint: heights this far fore and aft are averaged (m). */
+const FOOTPRINT = 0.35;
+/** Bank the rudder alone asks for, hands off the stick (rad, ~26°). */
+const RUDDER_BANK = 0.45;
 
 const F = new Vector3();
 const U = new Vector3();
@@ -123,6 +150,9 @@ export function createPlaneState(type: PlaneType): PlaneState {
     rpm: 0,
     pathRate: 0,
     mass: type.mass,
+    strut: 0,
+    strutRate: 0,
+    gearNormal: new Vector3(),
   };
 }
 
@@ -223,6 +253,45 @@ function groundNormal(terrain: AirTerrain, x: number, z: number, out: Vector3): 
   const dx = terrain.height(x + d, z) - terrain.height(x - d, z);
   const dz = terrain.height(x, z + d) - terrain.height(x, z - d);
   return out.set(-dx / (2 * d), 1, -dz / (2 * d)).normalize();
+}
+
+/**
+ * The ground under the wheels: a plane through the two mains and the tailwheel (each
+ * the average over its footprint), heading `yaw`. A wheelbase of 7 m bridges ruts and
+ * small bumps that a 2 m finite difference turns into steep slopes. Returns the height
+ * under the mains (the contact point) and the plane's normal in `out`.
+ */
+export function gearGround(
+  type: PlaneType,
+  terrain: AirTerrain,
+  x: number,
+  z: number,
+  yaw: number,
+  out: Vector3,
+): number {
+  const g = type.ground;
+  const fx = -Math.sin(yaw);
+  const fz = -Math.cos(yaw);
+  const rx = Math.cos(yaw);
+  const rz = -Math.sin(yaw);
+  const at = (ahead: number, side: number) => {
+    const px = x + fx * ahead + rx * side;
+    const pz = z + fz * ahead + rz * side;
+    return (
+      (terrain.height(px + fx * FOOTPRINT, pz + fz * FOOTPRINT) +
+        terrain.height(px - fx * FOOTPRINT, pz - fz * FOOTPRINT)) /
+      2
+    );
+  };
+  const half = g.track / 2;
+  const left = at(0, -half);
+  const right = at(0, half);
+  const tail = at(-g.tailArm, 0);
+  const mains = (left + right) / 2;
+  const rise = (mains - tail) / g.tailArm; // up per metre forward
+  const tilt = (right - left) / g.track; // up per metre right
+  out.set(-(rx * tilt + fx * rise), 1, -(rz * tilt + fz * rise)).normalize();
+  return mains;
 }
 
 /** Bank angle (rad, right wing down +) of the current axes. */
@@ -410,11 +479,25 @@ function stepOnce(
     let pitchCmd = s.pathRate + 3 * (alphaWant - alpha);
     if (alpha > aStall) pitchCmd -= 1.5 * (alpha - aStall); // the stalled nose drops
     pitchCmd = clamp(pitchCmd, -1.1 * tail, 1.1 * tail);
-    // Roll: a rate from the stick; hands off, the wings come level.
+    // Roll: a rate from the stick; hands off, the wings come level, or (rudder held, as
+    // GTA's A / D turn a plane) bank gently into the rudder's turn.
     const bank = bankAngle();
-    const rollCmd =
-      (Math.abs(input.roll) > 0.02 ? 1.5 * input.roll : Math.abs(bank) < 1.3 ? -0.9 * bank : 0) *
-      Math.min(1, authority);
+    const wantBank = input.yaw * RUDDER_BANK;
+    let rollCmd =
+      (Math.abs(input.roll) > 0.02
+        ? 1.5 * input.roll
+        : Math.abs(bank) < 1.3
+          ? -0.9 * (bank - wantBank)
+          : 0) * Math.min(1, authority);
+    // Low over the snow the wings are held clear of it: the bank stops short of the
+    // angle that would put a wingtip in (a forgiving hand on the stick at lift-off).
+    const agl = Math.max(0, p.y - terrain.height(p.x, p.z));
+    const reach = type.span / 2;
+    const maxBank = 0.75 * Math.atan2(agl + type.geometry.wingY, reach);
+    const room = maxBank - Math.abs(bank);
+    if (room < 0) rollCmd = Math.sign(bank) * 3 * room;
+    else if (rollCmd * bank > 0)
+      rollCmd = Math.sign(rollCmd) * Math.min(Math.abs(rollCmd), 3 * room);
     // Yaw: rudder, plus the fin turning the nose into the airflow.
     const yawCmd = clamp(input.yaw * 0.5 * tail + 3 * beta * Math.min(1, authority), -1, 1);
     const k = Math.min(1, 6 * h);
@@ -428,6 +511,7 @@ function stepOnce(
     p.addScaledVector(v, h);
     s.stall = alpha > aStall && V > 3;
     s.stallWarning = alpha > aStall - 0.07 && V > 3;
+    relaxStrut(s, h);
     touchdown(s, type, terrain);
   }
 }
@@ -465,10 +549,36 @@ function touchdown(s: PlaneState, type: PlaneType, terrain: AirTerrain): void {
   s.impact = Math.max(0, sink);
   s.groundPitch = clamp(nose, 0, geo.threePoint);
   p.y = ground;
+  // The springs take the touchdown: the airframe sinks onto them and settles.
+  gearGround(type, terrain, p.x, p.z, planeYaw(s), s.gearNormal);
+  s.strutRate = -0.6 * Math.max(0, sink);
   v.addScaledVector(N, -v.dot(N));
   s.rates.set(0, 0, 0);
   s.stall = false;
   s.stallWarning = false;
+}
+
+/**
+ * The gear's springs: the airframe follows the ground's height through a damped spring,
+ * so a bump or a touchdown bounces it a little instead of jolting it (visual only).
+ */
+function springStrut(s: PlaneState, groundRise: number, h: number): void {
+  const w = STRUT.omega;
+  // The ground moving up under the wheels by `groundRise` leaves the airframe that much lower.
+  s.strut -= groundRise;
+  s.strutRate += (-w * w * s.strut - 2 * STRUT.damping * w * s.strutRate) * h;
+  s.strut += s.strutRate * h;
+  if (Math.abs(s.strut) > STRUT.travel) {
+    s.strut = Math.sign(s.strut) * STRUT.travel;
+    s.strutRate *= 0.3;
+  }
+}
+
+/** In the air the springs settle back to their static length. */
+function relaxStrut(s: PlaneState, h: number): void {
+  const k = Math.exp(-8 * h);
+  s.strut *= k;
+  s.strutRate *= k;
 }
 
 /** Rolling on the wheels: steering, brakes, gravity along the slope, lift-off. */
@@ -484,8 +594,19 @@ function groundStep(
   const p = s.position;
   const v = s.velocity;
   const geo = type.ground;
-  groundNormal(terrain, p.x, p.z, N);
-  const yaw = groundHeading(F, N);
+  // The ground under the wheels, smoothed by the springs: ruts and bumps don't kick the
+  // attitude (or push it sideways) the way the raw slope under one point would.
+  if (s.gearNormal.lengthSq() < 0.5) {
+    // Just placed: the ground plane it was put on, from its attitude (U and F pitched
+    // `groundPitch` about the wings from the normal and the heading along the ground).
+    const c = Math.cos(s.groundPitch);
+    const sn = Math.sin(s.groundPitch);
+    s.gearNormal.copy(U).multiplyScalar(c).addScaledVector(F, sn).normalize();
+  }
+  const yaw = groundHeading(F, s.gearNormal);
+  gearGround(type, terrain, p.x, p.z, yaw, TMP);
+  s.gearNormal.lerp(TMP, 1 - Math.exp(-GEAR_FOLLOW * h)).normalize();
+  N.copy(s.gearNormal);
   groundForward(yaw, N, GF);
   GR.crossVectors(GF, N);
   const fn = FORCE.dot(N);
@@ -515,16 +636,18 @@ function groundStep(
     along = 0; // held still
   else along -= Math.sign(along) * Math.min(Math.abs(along), friction * h);
   // Sideways the tyres grip (snow less than tarmac).
-  const grip = (surface === 'paved' ? 0.6 : 0.35) * G * h;
+  const sideGrip = (surface === 'paved' ? SIDE_GRIP.paved : SIDE_GRIP.snow) * G;
   let side = v.dot(GR) + (FORCE.dot(GR) / s.mass) * h;
-  side -= Math.sign(side) * Math.min(Math.abs(side), grip);
+  side -= Math.sign(side) * Math.min(Math.abs(side), sideGrip * h);
   v.copy(GF).multiplyScalar(along).addScaledVector(GR, side);
 
-  // Tailwheel steering (sharp at taxi speed, a few degrees fast) and the rudder.
-  const steer = clamp(input.yaw + input.roll, -1, 1);
+  // Tailwheel steering (sharp at taxi speed, a few degrees fast) and the rudder, never
+  // turning faster than the tyres can follow: no ground loops.
+  const steer = clamp(input.yaw + 0.5 * input.roll, -1, 1);
   const lock = 0.08 + 0.45 * Math.exp(-Math.abs(along) / 6);
   let yawRate = (along * Math.tan(steer * lock)) / geo.tailArm + input.yaw * 0.25 * tail;
-  yawRate = clamp(yawRate, -0.8, 0.8);
+  const holdable = (TURN_GRIP * sideGrip) / Math.max(Math.abs(along), 1);
+  yawRate = clamp(yawRate, -Math.min(0.8, holdable), Math.min(0.8, holdable));
   const newYaw = yaw - yawRate * h;
   s.rates.set(0, -yawRate, 0);
 
@@ -534,12 +657,14 @@ function groundStep(
   s.groundPitch += clamp(target - s.groundPitch, -0.4 * h, 0.4 * h);
 
   p.addScaledVector(v, h);
-  p.y = terrain.height(p.x, p.z);
-  groundNormal(terrain, p.x, p.z, N);
+  const before = p.y;
+  p.y = gearGround(type, terrain, p.x, p.z, newYaw, TMP);
+  springStrut(s, p.y - before, h);
+  N.copy(s.gearNormal);
   groundOrientation(newYaw, N, s.groundPitch, s.orientation);
   s.stall = false;
   s.stallWarning = false;
   s.pathRate = 0;
-  // Too steep across: a wingtip goes in.
+  // Too steep across (the ground under the wheels, not a rut): a wingtip goes in.
   if (Math.abs(GR.y) > Math.sin(0.33)) startCrash(s, 'Wingtip in the snow');
 }

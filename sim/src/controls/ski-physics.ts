@@ -46,6 +46,13 @@ export const SKI = {
   climbSpeedMin: 0.35,
   /** Uphill pull along the skis (m/s²) beyond which skating gives way to stepping. */
   climbThreshold: 0.8,
+  /**
+   * On tarmac (a cleared runway, taxiway, apron or pad) there's no gliding: W walks at
+   * `walkSpeed` (m/s, ~5 km/h); otherwise you scrape to a stop at `tarmacDecel` (m/s²,
+   * skis on bare asphalt), and stand still on any slope an airfield has.
+   */
+  walkSpeed: 1.4,
+  tarmacDecel: 6,
   jumpSpeed: 3.5,
   /**
    * Ollie (snowboard): a jump popped off the loaded tail. More pop than a flat jump, and the
@@ -134,6 +141,8 @@ export interface SkiTerrain {
   normal?(x: number, z: number, out: Vector3): Vector3;
   /** Whether the snow at (x, z) is a groomed piste. Treated as groomed if omitted. */
   groomed?(x: number, z: number): boolean;
+  /** Whether (x, z) is tarmac (no snow: you walk, not ski). Snow if omitted. */
+  paved?(x: number, z: number): boolean;
   /** The rail underfoot at (x, z), if any (`RailContact` in parks/park-shapes). */
   rail?(x: number, z: number): RailUnderfoot | null;
   /** Push a body out of solid things (buildings, station walls); adjusts velocity. */
@@ -254,6 +263,28 @@ export function skiDirection(yaw: number, normal: Vector3, out: Vector3): Vector
   return out;
 }
 
+/**
+ * On tarmac: walk at `SKI.walkSpeed` with W along the skis' heading, otherwise scrape to
+ * a stop and stay there (asphalt holds you on any airfield slope). Feet on the surface.
+ */
+function walkTarmac(state: SkiState, intent: SkiIntent, h: number, terrain: SkiTerrain): void {
+  const { position: p, velocity: v } = state;
+  surfaceNormal(terrain, p.x, p.z, n);
+  skiDirection(state.yaw, n, skis);
+  state.climbing = intent.push && !intent.brake;
+  if (state.climbing) {
+    v.lerp(target.copy(skis).multiplyScalar(SKI.walkSpeed), 1 - Math.exp(-8 * h));
+  } else {
+    const speed = v.length();
+    if (speed > 0) v.multiplyScalar(Math.max(0, speed - SKI.tarmacDecel * h) / speed);
+  }
+  p.addScaledVector(v, h);
+  p.y = terrain.height(p.x, p.z);
+  surfaceNormal(terrain, p.x, p.z, n);
+  v.addScaledVector(n, -v.dot(n));
+  state.pitch = slopePitch(state.yaw, n);
+}
+
 /** Whether W double-poles rather than skates, given whether it was poling last step. */
 export function doublePoling(flatSpeed: number, poling: boolean): boolean {
   return flatSpeed >= (poling ? SKI.poleMinSpeed : SKI.skateMaxSpeed);
@@ -331,6 +362,11 @@ function substep(
   state.pitch = slopePitch(state.yaw, n);
   // Gravity minus its component into the slope.
   gravityAlong.set(0, -SKI.gravity, 0).addScaledVector(n, SKI.gravity * n.y);
+
+  if (terrain.paved?.(p.x, p.z)) {
+    walkTarmac(state, intent, h, terrain);
+    return;
+  }
 
   // Walking uphill: with W held and the skis pointing up a slope too steep to skate,
   // step up it (herringbone / side-step). Slow, but you can never get stuck.

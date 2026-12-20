@@ -2,7 +2,17 @@ import { touchdownRating } from '../controls/approach-guide';
 import type { Entry } from './registry';
 
 export type HudMode =
-  'fly' | 'ski' | 'glide' | 'ride' | 'sled' | 'plane' | 'heli' | 'skydive' | 'freefall' | 'canopy';
+  | 'fly'
+  | 'ski'
+  | 'glide'
+  | 'ride'
+  | 'sled'
+  | 'plane'
+  | 'heli'
+  | 'skydive'
+  | 'freefall'
+  | 'canopy'
+  | 'passenger';
 
 export interface HudState {
   altitude: number;

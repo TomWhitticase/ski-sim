@@ -674,3 +674,26 @@ describe('one-foot push on a snowboard', () => {
     expect(a).toBeLessThan(b);
   });
 });
+
+describe('on tarmac', () => {
+  // An 18.6% runway (Courchevel), all tarmac.
+  const runway: SkiTerrain = { ...slope(10.5), paved: () => true };
+
+  it('stands still on a steep runway instead of sliding down it', () => {
+    const state = run(skier(runway, DOWNHILL), runway, 3);
+    expect(state.velocity.length()).toBeLessThan(0.01);
+    expect(state.position.y).toBeCloseTo(runway.height(state.position.x, state.position.z));
+  });
+
+  it('walks at walking pace with W, uphill or down, and scrapes to a stop arriving fast', () => {
+    for (const yaw of [0, DOWNHILL]) {
+      const state = run(skier(runway, yaw), runway, 2, { ...idle, push: true });
+      expect(state.velocity.length()).toBeCloseTo(SKI.walkSpeed, 1);
+      expect(state.climbing).toBe(true);
+    }
+    const fast = skier(runway, DOWNHILL);
+    fast.velocity.set(0, 0, 12);
+    run(fast, runway, 2.5);
+    expect(fast.velocity.length()).toBeLessThan(0.01);
+  });
+});

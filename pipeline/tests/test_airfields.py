@@ -331,3 +331,28 @@ def test_round_pads_face_along_their_row_and_lone_ones_down_the_slope():
     assert {heading[10 + i] for i in range(4)} == {45.0}
     assert heading[30] == pytest.approx(90.0, abs=1)
     assert heading[31] == pytest.approx(90.0, abs=1)  # longer east-west: keeps its own
+
+
+def test_runway_profile_lightly_smoothed_keeping_its_shape():
+    step = airfields.STEP
+    d = np.arange(0, 500 + step, step)
+    # A 12% climb breaking to 3% halfway, with 25 m rollers 0.4 m high and noise on it.
+    base = np.where(d < 250, 0.12 * d, 30 + 0.03 * (d - 250))
+    rng = np.random.default_rng(3)
+    z = base + 0.4 * np.sin(d / 25 * 2 * np.pi) + rng.normal(0, 0.15, len(d))
+    out = airfields.roll_smooth(z, step)
+
+    def rough(x):
+        return float(np.sqrt(np.mean(np.diff(x, 2) ** 2)))
+
+    # Bumps mostly gone...
+    assert rough(out) < 0.2 * rough(z)
+    assert np.abs(out - base).max() < 0.45
+    # ...never far from the measured ground, the ends where they were, the break kept.
+    assert np.abs(out - z).max() <= airfields.SMOOTH_MAX + 1e-9
+    assert out[0] == pytest.approx(base[0], abs=0.4)
+    assert out[-1] == pytest.approx(base[-1], abs=0.4)
+    early = np.polyfit(d[(d > 40) & (d < 200)], out[(d > 40) & (d < 200)], 1)[0]
+    late = np.polyfit(d[(d > 300) & (d < 460)], out[(d > 300) & (d < 460)], 1)[0]
+    assert early == pytest.approx(0.12, abs=0.01)
+    assert late == pytest.approx(0.03, abs=0.01)

@@ -273,6 +273,91 @@ describe('PC-6 on the ground', () => {
     expect(touchdown(0.186, 10, 6)).toBe('Hard landing');
     expect(touchdown(0, -9, 1.5)).toBe('Prop strike');
   });
+
+  /** A runway with ruts and bumps: ±`amp` m over 1–7 m wavelengths. */
+  const bumpy = (amp: number, surface: Surface = 'paved'): AirTerrain => ({
+    height: (x, z) =>
+      2000 +
+      amp *
+        (Math.sin(x * 1.7 + z * 2.3) * Math.sin(z * 0.9 - x * 0.4) +
+          0.5 * Math.sin(z * 4.1 + x * 3.3)),
+    surface: () => surface,
+  });
+
+  it('rolls over ruts and bumps on its springs: on the centreline, no jolts, no crash', () => {
+    for (const surface of ['paved', 'groomed'] as const) {
+      const t = bumpy(0.1, surface);
+      const s = onGround(t);
+      let bounce = 0;
+      let lastPitch = 0;
+      let jolt = 0;
+      for (let i = 0; i < 60 * 30 && s.onGround; i++) {
+        stepPlane(
+          s,
+          { pitch: 0, roll: 0, yaw: 0, throttle: 1, brake: false, flaps: 1 },
+          DT,
+          PC6,
+          t,
+        );
+        expect(s.crash).toBe(0);
+        bounce = Math.max(bounce, Math.abs(s.strut));
+        const f = new Vector3(0, 0, -1).applyQuaternion(s.orientation);
+        const pitch = Math.asin(f.y);
+        if (i > 0) jolt = Math.max(jolt, Math.abs(pitch - lastPitch) / DT);
+        lastPitch = pitch;
+      }
+      expect(s.onGround).toBe(false); // flying
+      expect(Math.abs(s.position.x)).toBeLessThan(0.3);
+      // The springs work (a few cm), and the nose never snaps more than ~15°/s.
+      expect(bounce).toBeGreaterThan(0.005);
+      expect(bounce).toBeLessThan(0.22);
+      expect(jolt).toBeLessThan(0.26);
+    }
+  });
+
+  it("can't be ground-looped: full rudder and stick at any speed turns, never spins", () => {
+    for (const speed of [5, 12, 20, 28]) {
+      const t = bumpy(0.03);
+      const s = onGround(t);
+      s.velocity.set(0, 0, -speed);
+      let slip = 0;
+      for (let i = 0; i < 60 * 2 && s.onGround; i++) {
+        stepPlane(
+          s,
+          { pitch: 0, roll: 1, yaw: 1, throttle: 0.3, brake: false, flaps: 1 },
+          DT,
+          PC6,
+          t,
+        );
+        expect(s.crash).toBe(0);
+        const f = new Vector3(0, 0, -1).applyQuaternion(s.orientation).setY(0).normalize();
+        const v = s.velocity.clone().setY(0);
+        if (v.length() > 1) slip = Math.max(slip, Math.acos(Math.min(1, v.normalize().dot(f))));
+        // Never turning harder than ~0.4 g sideways (the tyres hold 0.6 g on tarmac).
+        expect(Math.abs(s.rates.y) * v.length()).toBeLessThan(0.45 * 9.81 + 0.1);
+      }
+      expect(slip).toBeLessThan(0.05); // it goes where it points
+    }
+  });
+
+  it('settles a firm touchdown on its springs', () => {
+    const t = runway(2000);
+    const s = createPlaneState(PC6);
+    s.onGround = false;
+    s.rpm = 0.8;
+    s.flaps = 2;
+    s.position.set(0, 2000.02, 0);
+    s.velocity.set(0, -2.5, -27);
+    groundOrientation(0, new Vector3(0, 1, 0), 0.1, s.orientation);
+    let lowest = 0;
+    for (let i = 0; i < 60 * 3; i++) {
+      stepPlane(s, { pitch: 0, roll: 0, yaw: 0, throttle: 0, brake: false, flaps: 2 }, DT, PC6, t);
+      lowest = Math.min(lowest, s.strut);
+    }
+    expect(s.onGround).toBe(true);
+    expect(lowest).toBeLessThan(-0.03); // it sank onto the gear
+    expect(Math.abs(s.strut)).toBeLessThan(0.01); // and settled
+  });
 });
 
 /** Heading of the nose laid flat on ground with normal `n` (Look convention). */
@@ -344,6 +429,36 @@ describe('PC-6 in the air', () => {
     expect(Math.atan2(-s.velocity.x, -s.velocity.z)).toBeLessThan(heading0 - 0.05);
     for (let i = 0; i < 60 * 6; i++) stepPlane(s, { ...cruise, roll: 0 }, DT, PC6, sky);
     expect(Math.abs(bank())).toBeLessThan(3);
+  });
+
+  it('turns on the rudder alone (A / D, as in GTA): it banks into the turn by itself', () => {
+    const s = flying(50);
+    const heading0 = Math.atan2(-s.velocity.x, -s.velocity.z);
+    const cruise = { pitch: 0, roll: 0, throttle: 0.7, brake: false, flaps: 0 };
+    for (let i = 0; i < 60 * 4; i++) stepPlane(s, { ...cruise, yaw: 1 }, DT, PC6, sky);
+    const r = new Vector3(1, 0, 0).applyQuaternion(s.orientation);
+    const bank = (Math.asin(-r.y) * 180) / Math.PI;
+    expect(bank).toBeGreaterThan(10); // right wing down
+    expect(bank).toBeLessThan(35);
+    expect(Math.atan2(-s.velocity.x, -s.velocity.z)).toBeLessThan(heading0 - 0.3); // turned right
+  });
+
+  it('keeps a wingtip out of the snow at lift-off, whatever the stick says', () => {
+    const flat: AirTerrain = { height: () => 2000, surface: () => 'paved' };
+    for (const roll of [-1, 1]) {
+      const s = onGround(flat);
+      s.velocity.set(0, 0, -32);
+      for (let i = 0; i < 60 * 3; i++) {
+        stepPlane(
+          s,
+          { pitch: 0.2, roll, yaw: 0, throttle: 0.6, brake: false, flaps: 1 },
+          DT,
+          PC6,
+          flat,
+        );
+        expect(s.crashed).toBeNull();
+      }
+    }
   });
 
   it('measures airspeed through the air, not over the ground', () => {

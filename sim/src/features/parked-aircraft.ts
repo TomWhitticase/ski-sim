@@ -17,6 +17,8 @@ export class ParkedFleet {
   readonly root = new Group();
   private readonly models: (AircraftParts | null)[];
   private taken = new Set<number>();
+  /** In a party: spots whose aircraft another player took (they show empty here too). */
+  private others = new Set<number>();
 
   constructor(
     readonly spots: ParkingSpot[],
@@ -31,7 +33,7 @@ export class ParkedFleet {
     let best: number | null = null;
     let bestD = range;
     this.spots.forEach((s, i) => {
-      if (this.taken.has(i) || (type && s.type !== type)) return;
+      if (this.isEmpty(i) || (type && s.type !== type)) return;
       const d = Math.hypot(s.east - at.x, -s.north - at.z);
       if (d < bestD && Math.abs(s.ground - at.y) < 8) {
         bestD = d;
@@ -47,8 +49,48 @@ export class ParkedFleet {
     for (const i of this.taken) if (this.spots[i]!.type === type) this.taken.delete(i);
     if (index !== null) this.taken.add(index);
     this.models.forEach((m, i) => {
-      if (m) m.root.visible = !this.taken.has(i);
+      if (m) m.root.visible = !this.isEmpty(i);
     });
+  }
+
+  /** Whether a spot's aircraft is gone (you or someone else took it). */
+  isEmpty(index: number): boolean {
+    return this.taken.has(index) || this.others.has(index);
+  }
+
+  /** Spots whose aircraft you took (for the party's fleet). */
+  get held(): number[] {
+    return [...this.taken].sort((a, b) => a - b);
+  }
+
+  /** The spots other players' aircraft came from (empty here until refilled). */
+  setOthers(spots: Iterable<number>): void {
+    this.others = new Set(spots);
+    for (const i of this.others) this.taken.delete(i); // theirs now, not yours
+  }
+
+  /**
+   * A new aircraft on an empty spot: whoever took the old one keeps it, but it no longer
+   * belongs to this spot (it won't come back here).
+   */
+  refill(index: number): void {
+    this.taken.delete(index);
+    this.others.delete(index);
+  }
+
+  /** The nearest empty spot within `range` (m) of a world point, if any. */
+  nearestEmpty(at: Vector3, range: number): number | null {
+    let best: number | null = null;
+    let bestD = range;
+    this.spots.forEach((s, i) => {
+      if (!this.isEmpty(i)) return;
+      const d = Math.hypot(s.east - at.x, -s.north - at.z);
+      if (d < bestD && Math.abs(s.ground - at.y) < 8) {
+        bestD = d;
+        best = i;
+      }
+    });
+    return best;
   }
 
   update(camera: Vector3): void {
@@ -78,7 +120,7 @@ export class ParkedFleet {
         this.models[i] = model;
         this.root.add(model.root);
       }
-      model.root.visible = near && !this.taken.has(i);
+      model.root.visible = near && !this.isEmpty(i);
     });
   }
 }

@@ -66,6 +66,12 @@ SHOULDER = 3.0  # level ground either side of a runway or taxiway beyond its sur
 END_MARGIN = 3.0  # and beyond a runway's ends
 STEP = 2.0  # centreline station spacing (m)
 SMOOTH_ALONG = 10.0  # m: the longitudinal profile is a moving average over this
+# Then lightly smoothed again for a runway's or taxiway's rolling surface: two passes of
+# a moving average this long (a triangle over twice it), never moving the profile more
+# than SMOOTH_MAX from the measured one, so humps and dips under ~30 m go (a lidar 4 m
+# grid's ripples, a snow strip's rollers) while slope breaks and the real climb stay.
+SMOOTH_ROLL = 30.0
+SMOOTH_MAX = 0.6
 CROSS_SAMPLES = 9
 BANK_REACH = 25.0  # how far beyond the bench a bank can reach (m)
 MAX_APRON_GRADE = 0.03
@@ -718,7 +724,24 @@ def strip_profile(line: LineString, half: float, ground) -> dict:
     n = pts[:, 1:2] + normal[:, 1:2] * offsets
     h = ground(e.ravel(), n.ravel()).reshape(e.shape)
     z = _smooth(np.median(h, axis=1), max(int(round(SMOOTH_ALONG / STEP)), 1) | 1)
+    z = roll_smooth(z, STEP)
     return {"pts": pts, "dist": dist, "tangent": tangent, "normal": normal, "z": z}
+
+
+def roll_smooth(z: np.ndarray, step: float) -> np.ndarray:
+    """Light smoothing on top of a measured profile `z` (stations `step` m apart): two
+    passes of a SMOOTH_ROLL moving average, the ends extended along their own slope (so
+    a climbing runway's ends don't flatten), held within SMOOTH_MAX of `z`."""
+    k = max(int(round(SMOOTH_ROLL / step)), 1) | 1
+    if len(z) < 3 or k < 3:
+        return z.copy()
+    pad = k // 2
+    out = z.astype(float)
+    for _ in range(2):
+        # Odd reflection extrapolates linearly past each end.
+        ext = np.pad(out, pad, mode="reflect", reflect_type="odd")
+        out = np.convolve(ext, np.ones(k) / k, mode="valid")
+    return np.clip(out, z - SMOOTH_MAX, z + SMOOTH_MAX)
 
 
 def _window(grid: Grid, bounds: tuple[float, float, float, float], reach: float):
