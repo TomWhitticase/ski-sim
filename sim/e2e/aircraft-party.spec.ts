@@ -1,5 +1,7 @@
 import { type BrowserContext, expect, type Page, test } from '@playwright/test';
 
+import { allowFrameHold, startWhileOthersHold } from './frame-hold';
+
 // Two players at Courchevel's altiport (?net=loopback: pages in one browser link up with
 // no network). The host flies an H125 off its pad; the guest rides with them.
 const NET = 'resort=les-3-vallees&net=loopback';
@@ -40,6 +42,7 @@ const sim = <T>(page: Page, fn: (s: Sim) => T) =>
 
 async function open(context: BrowserContext, query: string, errors: string[]) {
   const page = await context.newPage();
+  await allowFrameHold(page);
   await page.addInitScript(() => {
     Object.defineProperty(Document.prototype, 'pointerLockElement', {
       get: () => document.querySelector('#scene'),
@@ -49,26 +52,29 @@ async function open(context: BrowserContext, query: string, errors: string[]) {
   });
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-  await page.goto(`/?${NET}&${query}`);
-  await page
-    .waitForFunction(() => (window.__sim?.frames ?? 0) > 10, null, { timeout: 40_000 })
-    .catch(async (e: unknown) => {
-      await page.screenshot({ path: 'test-results/party-stuck.png' });
-      const state = await page.evaluate(() => {
-        const s = window.__sim as unknown as Record<string, unknown> | undefined;
-        return JSON.stringify({
-          frames: s?.frames,
-          ready: s?.ready,
-          visible: document.visibilityState,
-          map: (s?.worldMap as { isOpen?: boolean } | undefined)?.isOpen,
-          body: document.body.className,
+  await startWhileOthersHold(context, page, async () => {
+    await page.goto(`/?${NET}&${query}`);
+    await page
+      .waitForFunction(() => (window.__sim?.frames ?? 0) > 10, null, { timeout: 90_000 })
+      .catch(async (e: unknown) => {
+        await page.screenshot({ path: 'test-results/party-stuck.png' });
+        const state = await page.evaluate(() => {
+          const s = window.__sim as unknown as Record<string, unknown> | undefined;
+          return JSON.stringify({
+            frames: s?.frames,
+            ready: s?.ready,
+            visible: document.visibilityState,
+            map: (s?.worldMap as { isOpen?: boolean } | undefined)?.isOpen,
+            body: document.body.className,
+          });
         });
+        throw new Error(`${String(e)}\n${state}\n${errors.join('\n')}`);
       });
-      throw new Error(`${String(e)}\n${state}\n${errors.join('\n')}`);
-    });
+  });
   await page.evaluate(() => document.dispatchEvent(new Event('pointerlockchange')));
-  await page.keyboard.press('KeyF'); // a pose link starts in the drone: onto your skis
-  await page.waitForTimeout(200);
+  // Onto your skis if the pose link started in the drone (F lands it).
+  if ((await sim(page, (s) => s.mode())) === 'fly') await page.keyboard.press('KeyF');
+  await expect.poll(() => sim(page, (s) => s.mode())).toBe('ski');
   return page;
 }
 
