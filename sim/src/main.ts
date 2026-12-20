@@ -142,12 +142,12 @@ import { createEntries, type TabName, type ToggleDeps, touchTools } from './ui/t
 import { RulesMenu } from './ui/rules-menu';
 import { applyDisplay, displaySettings, loadDisplay, saveDisplay } from './ui/display-settings';
 import {
+  applyGraphics,
   graphics,
   isGraphicsPreset,
   loadGraphics,
   saveGraphics,
   setGraphicsPreset,
-  terrainDetailFor,
 } from './render/graphics';
 import { GraphicsMenu } from './ui/graphics-menu';
 import { Hud } from './ui/hud';
@@ -253,14 +253,15 @@ async function main(): Promise<void> {
   );
   // Set once, from the device it started on: phones get lighter rendering.
   const quality = qualityFor(touch.kind === 'touch', window.devicePixelRatio);
-  // Graphics preset (Options → Graphics): the device tier picks the hardware budget above;
-  // the saved preset lays the look on top (terrain detail today). Read before the terrain
-  // material is built. `?graphics=fast|default|fancy` overrides the saved choice for this load.
+  // Graphics preset (Options → Graphics): the device tier picks the hardware budget above; the
+  // saved preset lays the look on top (terrain detail) and, for Fast, trims shadows, render scale
+  // and LOD below the device budget. Read before the renderer, shadows and terrain are set up, so
+  // the whole preset applies at world load. `?graphics=fast|default|fancy` overrides for this load.
   const graphicsMobile = touch.kind === 'touch';
   loadGraphics(localStorage);
   const graphicsParam = params.get('graphics');
   if (isGraphicsPreset(graphicsParam)) setGraphicsPreset(graphicsParam);
-  quality.terrainDetail = terrainDetailFor(graphics.terrainDetail, graphicsMobile);
+  Object.assign(quality, applyGraphics(quality, graphics, graphicsMobile));
   // Ski areas come from the pipeline's index.
   const resorts = await fetchJson<{ resorts: ResortEntry[] }>(`${DATA_URL}resorts.json`)
     .then((r) => r.resorts)

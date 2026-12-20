@@ -5,29 +5,33 @@ import {
   graphics,
   type GraphicsOptions,
   type GraphicsPreset,
+  optionsEqual,
   presetFor,
+  QUALITY_LEVEL_LABELS,
+  QUALITY_LEVEL_ORDER,
   setGraphicsPreset,
   TERRAIN_DETAIL_LABELS,
   TERRAIN_DETAIL_ORDER,
-  type TerrainDetailLevel,
   terrainDetailCeiling,
 } from '../render/graphics';
 import { OptionsTab } from './options-hub';
 
 /**
  * Graphics (Options): a preset picker (Fast / Default / Fancy) over the individual graphics
- * options, so the player chooses a look in one click or tunes a single option (then the
- * preset reads "Custom"). Mirrors the Ski-setup discipline switch and the Display glass
- * radiogroup. Terrain detail is baked into the terrain material at load, so a change is
- * saved at once and applied on the next world load — the panel shows an "Apply & reload"
- * bar while the live choice differs from what's currently rendering.
+ * options, so the player chooses a look in one click or tunes a single option (then the preset
+ * reads "Custom"). Mirrors the Ski-setup discipline switch and the Display glass radiogroup.
+ * Every option feeds the renderer / shadows / terrain at world load, so a change is saved at once
+ * and applied on the next world load — the panel shows an "Apply & reload" bar while the live
+ * choice differs from what's currently rendering. Fast genuinely lightens slow GPUs (terrain
+ * detail off, cheaper shadows, a 1× render-scale cap, shorter LOD); Default is today's look.
  */
 export class GraphicsMenu extends OptionsTab {
   private readonly presetButtons: HTMLButtonElement[] = [];
-  private readonly detailButtons: HTMLButtonElement[] = [];
+  /** One group of radio buttons per option id (`data-opt`), each button tagged `data-val`. */
+  private readonly optionButtons = new Map<keyof GraphicsOptions, HTMLButtonElement[]>();
   private readonly presetTag: HTMLElement;
   private readonly reloadBar: HTMLElement;
-  /** The options the running terrain material was built with (for the reload prompt). */
+  /** The options the running world was built with (for the reload prompt). */
   private readonly rendered: GraphicsOptions;
 
   constructor(
@@ -45,8 +49,8 @@ export class GraphicsMenu extends OptionsTab {
     const row = document.createElement('div');
     row.className = 'option-row';
     row.innerHTML =
-      '<span class="option-label">Quality<small>Fast is the cheapest look; Fancy the richest. ' +
-      'Choosing one sets every option below.</small></span>' +
+      '<span class="option-label">Quality<small>Fast is the cheapest look (lighter shadows, ' +
+      'resolution and detail); Fancy the richest. Choosing one sets every option below.</small></span>' +
       '<div class="setup-options" role="radiogroup" aria-label="Graphics preset"></div>';
     const group = row.querySelector('.setup-options')!;
     for (const p of GRAPHICS_PRESETS_ORDER) {
@@ -64,14 +68,35 @@ export class GraphicsMenu extends OptionsTab {
     // Individual options.
     const options = section(body, 'Options');
     options.append(
-      this.detailRow(
+      this.optionRow(
+        'terrainDetail',
         'Terrain detail',
         'Procedural close-up rock and snow. Off is a flat surface; Ultra is the strongest, ' +
           'reaching furthest.',
         TERRAIN_DETAIL_ORDER,
         TERRAIN_DETAIL_LABELS,
-        this.detailButtons,
-        (level) => this.setTerrainDetail(level),
+      ),
+      this.optionRow(
+        'shadows',
+        'Shadows',
+        'Low drops a shadow cascade, halves the shadow resolution and pulls shadows in.',
+        QUALITY_LEVEL_ORDER,
+        QUALITY_LEVEL_LABELS,
+      ),
+      this.optionRow(
+        'renderScale',
+        'Resolution',
+        'Low holds the render resolution at 1× (no supersampling) and lets it drop further when ' +
+          'the frame rate dips.',
+        QUALITY_LEVEL_ORDER,
+        QUALITY_LEVEL_LABELS,
+      ),
+      this.optionRow(
+        'viewDistance',
+        'View distance',
+        'How far trees and fine terrain are drawn. Low pulls them in to lighten the GPU.',
+        QUALITY_LEVEL_ORDER,
+        QUALITY_LEVEL_LABELS,
       ),
     );
     if (this.mobile) {
@@ -83,13 +108,13 @@ export class GraphicsMenu extends OptionsTab {
       options.append(note);
     }
 
-    // Reload prompt (terrain detail only takes effect on the next world load).
+    // Reload prompt (graphics options only take effect on the next world load).
     this.reloadBar = document.createElement('div');
     this.reloadBar.className = 'option-row reload-bar';
     this.reloadBar.hidden = true;
     const msg = document.createElement('span');
     msg.className = 'option-label';
-    msg.textContent = 'Terrain detail changes apply when the map reloads.';
+    msg.textContent = 'Graphics changes apply when the map reloads.';
     const apply = document.createElement('button');
     apply.type = 'button';
     apply.className = 'btn btn-primary';
@@ -105,13 +130,13 @@ export class GraphicsMenu extends OptionsTab {
     this.render();
   }
 
-  private detailRow(
+  /** A radiogroup row for one graphics option, over a small string enum. */
+  private optionRow<K extends keyof GraphicsOptions>(
+    key: K,
     label: string,
     hint: string,
-    values: readonly TerrainDetailLevel[],
-    labels: Record<TerrainDetailLevel, string>,
-    store: HTMLButtonElement[],
-    onPick: (v: TerrainDetailLevel) => void,
+    values: readonly GraphicsOptions[K][],
+    labels: Record<GraphicsOptions[K] & string, string>,
   ): HTMLElement {
     const row = document.createElement('div');
     row.className = 'option-row';
@@ -120,13 +145,15 @@ export class GraphicsMenu extends OptionsTab {
       '<div class="setup-options" role="radiogroup"></div>';
     const group = row.querySelector('.setup-options')!;
     group.setAttribute('aria-label', label);
+    const store: HTMLButtonElement[] = [];
     for (const v of values) {
-      const b = optionButton(labels[v]);
-      b.dataset.detail = v;
-      b.addEventListener('click', () => onPick(v));
+      const b = optionButton(labels[v as GraphicsOptions[K] & string]);
+      b.dataset.val = String(v);
+      b.addEventListener('click', () => this.setOption(key, v));
       store.push(b);
       group.append(b);
     }
+    this.optionButtons.set(key, store);
     return row;
   }
 
@@ -135,9 +162,9 @@ export class GraphicsMenu extends OptionsTab {
     this.changed();
   }
 
-  private setTerrainDetail(level: TerrainDetailLevel): void {
-    if (graphics.terrainDetail === level) return;
-    graphics.terrainDetail = level;
+  private setOption<K extends keyof GraphicsOptions>(key: K, value: GraphicsOptions[K]): void {
+    if (graphics[key] === value) return;
+    graphics[key] = value;
     this.changed();
   }
 
@@ -153,16 +180,18 @@ export class GraphicsMenu extends OptionsTab {
       b.classList.toggle('selected', on);
       b.setAttribute('aria-checked', String(on));
     }
-    for (const b of this.detailButtons) {
-      const on = b.dataset.detail === graphics.terrainDetail;
-      b.classList.toggle('selected', on);
-      b.setAttribute('aria-checked', String(on));
+    for (const [key, store] of this.optionButtons) {
+      for (const b of store) {
+        const on = b.dataset.val === String(graphics[key]);
+        b.classList.toggle('selected', on);
+        b.setAttribute('aria-checked', String(on));
+      }
     }
     this.presetTag.textContent = active
       ? `${GRAPHICS_PRESET_LABELS[active]} preset selected.`
       : 'Custom — one or more options differ from a preset.';
-    // Show the reload prompt only once the choice differs from what's on screen.
-    this.reloadBar.hidden = graphics.terrainDetail === this.rendered.terrainDetail;
+    // Show the reload prompt only once any option differs from what's on screen.
+    this.reloadBar.hidden = optionsEqual(graphics, this.rendered);
   }
 }
 

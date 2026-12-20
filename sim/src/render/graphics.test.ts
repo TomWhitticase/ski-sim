@@ -6,6 +6,7 @@ import {
   defaultPreset,
   GRAPHICS_KEY,
   GRAPHICS_PRESETS,
+  type GraphicsOptions,
   graphics,
   isGraphicsPreset,
   loadGraphics,
@@ -21,6 +22,11 @@ import {
 } from './graphics';
 
 const fakeGet = (value: string | null): Pick<Storage, 'getItem'> => ({ getItem: () => value });
+/** Full options with a few fields overridden off the Default preset. */
+const opts = (over: Partial<GraphicsOptions>): GraphicsOptions => ({
+  ...GRAPHICS_PRESETS.default,
+  ...over,
+});
 
 describe('graphics presets', () => {
   it('orders the presets cheapest → richest by terrain detail', () => {
@@ -54,12 +60,33 @@ describe('preset ↔ options matching (Custom detection)', () => {
   });
 
   it('reports null (Custom) when an option is overridden off a preset', () => {
-    expect(presetFor({ terrainDetail: 'low' })).toBeNull();
+    expect(presetFor(opts({ terrainDetail: 'low' }))).toBeNull();
+    // A render-budget knob off its preset also reads Custom.
+    expect(presetFor(opts({ shadows: 'low' }))).toBeNull();
   });
 
   it('optionsEqual compares every field', () => {
-    expect(optionsEqual({ terrainDetail: 'high' }, { terrainDetail: 'high' })).toBe(true);
-    expect(optionsEqual({ terrainDetail: 'high' }, { terrainDetail: 'ultra' })).toBe(false);
+    expect(optionsEqual(opts({}), opts({}))).toBe(true);
+    expect(optionsEqual(opts({ terrainDetail: 'ultra' }), opts({}))).toBe(false);
+    expect(optionsEqual(opts({ shadows: 'low' }), opts({}))).toBe(false);
+  });
+});
+
+describe('Fast is genuinely lighter than Default', () => {
+  it('Fast trims terrain detail, shadows, render scale and view distance', () => {
+    expect(GRAPHICS_PRESETS.fast).toEqual({
+      terrainDetail: 'off',
+      shadows: 'low',
+      renderScale: 'low',
+      viewDistance: 'low',
+    });
+  });
+
+  it('Default leaves every render-budget knob on full (no regression over the device tier)', () => {
+    expect(GRAPHICS_PRESETS.default.shadows).toBe('full');
+    expect(GRAPHICS_PRESETS.default.renderScale).toBe('full');
+    expect(GRAPHICS_PRESETS.default.viewDistance).toBe('full');
+    expect(GRAPHICS_PRESETS.fancy.shadows).toBe('full');
   });
 });
 
@@ -91,12 +118,37 @@ describe('device tier ↔ preset interaction', () => {
     expect(minTerrainDetail('ultra', 'ultra')).toBe('ultra');
   });
 
-  it('applyGraphics overrides only terrainDetail on the quality budget', () => {
-    const q = applyGraphics(DESKTOP_QUALITY, { terrainDetail: 'off' }, false);
-    expect(q.terrainDetail.enabled).toBe(false);
-    // Hardware budgets are left to the device tier.
+  it('Default leaves the device budget untouched (only terrain detail is set)', () => {
+    const q = applyGraphics(DESKTOP_QUALITY, GRAPHICS_PRESETS.default, false);
     expect(q.shadowMapSize).toBe(DESKTOP_QUALITY.shadowMapSize);
+    expect(q.shadowCascades).toBe(DESKTOP_QUALITY.shadowCascades);
     expect(q.maxPixelRatio).toBe(DESKTOP_QUALITY.maxPixelRatio);
+    expect(q.forestDistance).toBe(DESKTOP_QUALITY.forestDistance);
+    expect(q.terrainLod).toBe(DESKTOP_QUALITY.terrainLod);
+    // Mobile Default is also a no-op over the mobile tier.
+    const m = applyGraphics(MOBILE_QUALITY, GRAPHICS_PRESETS.default, true);
+    expect(m.shadowMapSize).toBe(MOBILE_QUALITY.shadowMapSize);
+    expect(m.maxPixelRatio).toBe(MOBILE_QUALITY.maxPixelRatio);
+  });
+
+  it('Fast reduces shadows, render scale and LOD below the desktop budget', () => {
+    const q = applyGraphics(DESKTOP_QUALITY, GRAPHICS_PRESETS.fast, false);
+    expect(q.terrainDetail.enabled).toBe(false);
+    expect(q.shadowCascades).toBe(DESKTOP_QUALITY.shadowCascades - 1);
+    expect(q.shadowMapSize).toBe(DESKTOP_QUALITY.shadowMapSize / 2);
+    expect(q.shadowDistance).toBeLessThan(DESKTOP_QUALITY.shadowDistance);
+    expect(q.maxPixelRatio).toBe(1);
+    expect(q.forestDistance).toBeCloseTo(DESKTOP_QUALITY.forestDistance * 0.6);
+    expect(q.terrainLod).toBeCloseTo(DESKTOP_QUALITY.terrainLod * 0.6);
+  });
+
+  it('Fast reduces below the mobile budget too (never raises it), keeping at least one cascade', () => {
+    const m = applyGraphics(MOBILE_QUALITY, GRAPHICS_PRESETS.fast, true);
+    expect(m.shadowCascades).toBe(Math.max(1, MOBILE_QUALITY.shadowCascades - 1));
+    expect(m.shadowMapSize).toBeLessThanOrEqual(MOBILE_QUALITY.shadowMapSize);
+    expect(m.maxPixelRatio).toBeLessThanOrEqual(MOBILE_QUALITY.maxPixelRatio);
+    expect(m.minPixelRatio).toBeLessThanOrEqual(m.maxPixelRatio);
+    expect(m.forestDistance).toBeLessThan(MOBILE_QUALITY.forestDistance);
   });
 });
 
@@ -107,8 +159,11 @@ describe('sanitize / persistence', () => {
     expect(sanitizeGraphics({}, GRAPHICS_PRESETS.fast)).toEqual(GRAPHICS_PRESETS.fast);
   });
 
-  it('keeps a valid stored level', () => {
-    expect(sanitizeGraphics({ terrainDetail: 'ultra' })).toEqual({ terrainDetail: 'ultra' });
+  it('keeps a valid stored level, filling the rest from the fallback', () => {
+    expect(sanitizeGraphics({ terrainDetail: 'ultra' })).toEqual(opts({ terrainDetail: 'ultra' }));
+    expect(sanitizeGraphics({ shadows: 'low' })).toEqual(opts({ shadows: 'low' }));
+    // An invalid render-budget value falls back.
+    expect(sanitizeGraphics({ shadows: 'potato' })).toEqual(GRAPHICS_PRESETS.default);
   });
 
   it('loads the Default preset when nothing is stored', () => {
@@ -116,8 +171,8 @@ describe('sanitize / persistence', () => {
   });
 
   it('loads and honours a saved choice', () => {
-    const stored = JSON.stringify({ terrainDetail: 'ultra' });
-    expect(loadGraphics(fakeGet(stored))).toEqual({ terrainDetail: 'ultra' });
+    const stored = JSON.stringify(GRAPHICS_PRESETS.fast);
+    expect(loadGraphics(fakeGet(stored))).toEqual(GRAPHICS_PRESETS.fast);
   });
 
   it('survives malformed JSON', () => {

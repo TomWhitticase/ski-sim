@@ -39,6 +39,21 @@ export const GRAPHICS_PRESET_LABELS: Record<GraphicsPreset, string> = {
   fancy: 'Fancy',
 };
 
+/**
+ * A render-budget knob with two settings: `full` leaves the device's own budget alone, `low`
+ * reduces it below that. Options only ever make the render *lighter* than the device tier (never
+ * heavier), so a phone's budget is safe whatever preset is chosen, and Default is a no-op over
+ * the device tier (no regression). Used for shadows, render scale and view distance.
+ */
+export type QualityLevel = 'full' | 'low';
+
+export const QUALITY_LEVEL_ORDER: readonly QualityLevel[] = ['low', 'full'];
+
+export const QUALITY_LEVEL_LABELS: Record<QualityLevel, string> = {
+  full: 'Full',
+  low: 'Low',
+};
+
 /** Close-up procedural terrain detail, as a user-facing level (maps to a `TerrainDetailTier`). */
 export type TerrainDetailLevel = 'off' | 'low' | 'high' | 'ultra';
 
@@ -58,6 +73,12 @@ export const TERRAIN_DETAIL_LABELS: Record<TerrainDetailLevel, string> = {
 export interface GraphicsOptions {
   /** Procedural close-up terrain detail (`config.TERRAIN_DETAIL`). */
   terrainDetail: TerrainDetailLevel;
+  /** Shadow cost: `low` drops a cascade, halves the map size and the distance. */
+  shadows: QualityLevel;
+  /** Render resolution cap: `low` holds it at 1× (no supersampling) and lets it drop further. */
+  renderScale: QualityLevel;
+  /** Trees and terrain LOD reach: `low` pulls them in to 60 %. */
+  viewDistance: QualityLevel;
 }
 
 /**
@@ -73,11 +94,17 @@ export const TERRAIN_DETAIL_TIERS: Record<TerrainDetailLevel, TerrainDetailTier>
   ultra: { enabled: true, strength: 1.3, octaves: 4, fadeScale: 1.4 },
 };
 
-/** The look each preset commits to. */
+/**
+ * The look each preset commits to. **Fast** is genuinely lighter for slow GPUs — not just the
+ * terrain detail off, but a cheaper shadow budget, a 1× render-scale cap and shorter tree/terrain
+ * LOD too. **Default** leaves every render-budget knob on `full` (the device tier's own value), so
+ * it is exactly today's look on both desktop and phone — no regression. **Fancy** adds the richest
+ * terrain detail on top of the device budget.
+ */
 export const GRAPHICS_PRESETS: Record<GraphicsPreset, GraphicsOptions> = {
-  fast: { terrainDetail: 'off' },
-  default: { terrainDetail: 'high' },
-  fancy: { terrainDetail: 'ultra' },
+  fast: { terrainDetail: 'off', shadows: 'low', renderScale: 'low', viewDistance: 'low' },
+  default: { terrainDetail: 'high', shadows: 'full', renderScale: 'full', viewDistance: 'full' },
+  fancy: { terrainDetail: 'ultra', shadows: 'full', renderScale: 'full', viewDistance: 'full' },
 };
 
 /** The highest terrain-detail level a device tier will run (the cap applied at resolve). */
@@ -99,9 +126,28 @@ export function terrainDetailFor(level: TerrainDetailLevel, mobile: boolean): Te
   return TERRAIN_DETAIL_TIERS[minTerrainDetail(level, terrainDetailCeiling(mobile))];
 }
 
-/** Lay the graphics options over a device quality budget (only terrain detail today). */
+/**
+ * Lay the graphics options over a device quality budget. Terrain detail is set (capped to the
+ * device). The `low` render-budget knobs *reduce* the device budget (never raise it), so Default
+ * (all `full`) returns the device tier unchanged and Fast is lighter on any device. These all feed
+ * the renderer, shadow and LOD setup at world load, so the whole preset applies on reload.
+ */
 export function applyGraphics(base: Quality, options: GraphicsOptions, mobile: boolean): Quality {
-  return { ...base, terrainDetail: terrainDetailFor(options.terrainDetail, mobile) };
+  const q: Quality = { ...base, terrainDetail: terrainDetailFor(options.terrainDetail, mobile) };
+  if (options.shadows === 'low') {
+    q.shadowCascades = Math.max(1, base.shadowCascades - 1);
+    q.shadowMapSize = Math.max(512, Math.round(base.shadowMapSize / 2));
+    q.shadowDistance = base.shadowDistance * 0.5;
+  }
+  if (options.renderScale === 'low') {
+    q.maxPixelRatio = Math.min(base.maxPixelRatio, 1);
+    q.minPixelRatio = Math.min(base.minPixelRatio, q.maxPixelRatio);
+  }
+  if (options.viewDistance === 'low') {
+    q.forestDistance = base.forestDistance * 0.6;
+    q.terrainLod = base.terrainLod * 0.6;
+  }
+  return q;
 }
 
 const OPTION_KEYS = Object.keys(GRAPHICS_PRESETS.default) as (keyof GraphicsOptions)[];
@@ -132,6 +178,10 @@ export function isTerrainDetailLevel(v: unknown): v is TerrainDetailLevel {
   return typeof v === 'string' && TERRAIN_DETAIL_ORDER.includes(v as TerrainDetailLevel);
 }
 
+export function isQualityLevel(v: unknown): v is QualityLevel {
+  return v === 'full' || v === 'low';
+}
+
 export const GRAPHICS_KEY = 'ski-sim.graphics';
 
 /** The live options (mutated in place by the menu; read by `applyGraphics` at load). */
@@ -145,6 +195,9 @@ export function sanitizeGraphics(
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   return {
     terrainDetail: isTerrainDetailLevel(r.terrainDetail) ? r.terrainDetail : fallback.terrainDetail,
+    shadows: isQualityLevel(r.shadows) ? r.shadows : fallback.shadows,
+    renderScale: isQualityLevel(r.renderScale) ? r.renderScale : fallback.renderScale,
+    viewDistance: isQualityLevel(r.viewDistance) ? r.viewDistance : fallback.viewDistance,
   };
 }
 
