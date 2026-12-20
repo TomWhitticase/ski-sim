@@ -1,5 +1,7 @@
 import { type BrowserContext, expect, type Page, test } from '@playwright/test';
 
+import { allowFrameHold, startWhileOthersHold } from './frame-hold';
+
 // Game rules (Options → Rules): switched off, an action is refused with a notice, and in
 // a party the host's rules hold for everyone.
 
@@ -16,6 +18,7 @@ const sim = <T>(page: Page, fn: (s: Sim) => T) =>
 
 async function open(context: BrowserContext, query: string, errors: string[]) {
   const page = await context.newPage();
+  await allowFrameHold(page);
   await page.addInitScript(() => {
     // A fake pointer lock that releases like the real one (menus need the mouse back).
     const w = window as unknown as { unlocked?: boolean };
@@ -35,8 +38,10 @@ async function open(context: BrowserContext, query: string, errors: string[]) {
   });
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-  await page.goto(`/?resort=les-3-vallees&net=loopback&${query}`);
-  await page.waitForFunction(() => (window.__sim?.frames ?? 0) > 10, null, { timeout: 90_000 });
+  await startWhileOthersHold(context, page, async () => {
+    await page.goto(`/?resort=les-3-vallees&net=loopback&${query}`);
+    await page.waitForFunction(() => (window.__sim?.frames ?? 0) > 10, null, { timeout: 90_000 });
+  });
   await page.evaluate(() => document.dispatchEvent(new Event('pointerlockchange')));
   return page;
 }

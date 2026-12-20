@@ -1,5 +1,7 @@
 import { type BrowserContext, expect, type Page, test } from '@playwright/test';
 
+import { allowFrameHold, startWhileOthersHold } from './frame-hold';
+
 import { answer, SCENES } from './weather-mock';
 
 // Two players on the frozen lake (ground ~2415.5 m): the host skis east, and the guest
@@ -42,6 +44,7 @@ async function open(
   seed?: Record<string, string>,
 ) {
   const page = await context.newPage();
+  await allowFrameHold(page);
   if (seed)
     await page.addInitScript((s) => {
       for (const [k, v] of Object.entries(s)) localStorage.setItem(k, v);
@@ -66,8 +69,10 @@ async function open(
   });
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-  await page.goto(`/?${NET}&${query}`);
-  await page.waitForFunction(() => (window.__sim?.frames ?? 0) > 10, null, { timeout: 90_000 });
+  await startWhileOthersHold(context, page, async () => {
+    await page.goto(`/?${NET}&${query}`);
+    await page.waitForFunction(() => (window.__sim?.frames ?? 0) > 10, null, { timeout: 90_000 });
+  });
   await page.evaluate(() => document.dispatchEvent(new Event('pointerlockchange')));
   return page;
 }
