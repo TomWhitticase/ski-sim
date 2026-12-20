@@ -69,6 +69,8 @@ export type WeatherDay = {
   source: 'archive' | 'historical' | 'forecast';
   /** The Open-Meteo model asked for (`best_match`, `meteofrance_seamless`…). */
   model: string;
+  /** Set when the day is a synthetic preset (`weather-presets.ts`), not fetched weather. */
+  preset?: string;
   grid: FieldGrid;
   /** The grid's points at their ground height, then extra heights (a column at the centre). */
   sites: WeatherSite[];

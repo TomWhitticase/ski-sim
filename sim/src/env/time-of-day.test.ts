@@ -6,10 +6,12 @@ import { sunPosition } from './sun-position';
 import {
   DAY_SECONDS,
   dayPresets,
+  followTime,
   formatTime,
   loadTime,
   saveTime,
   TIME_KEY,
+  TIME_SNAP,
   TimeOfDay,
 } from './time-of-day';
 
@@ -63,14 +65,53 @@ describe('time persistence', () => {
     expect(loaded.rate).toBe(600);
   });
 
-  it('falls back on missing or bad data', () => {
+  it('falls back on missing or bad data (a fresh player starts paused)', () => {
     const storage = memory();
-    expect(loadTime(storage, 11 * 3600).seconds).toBe(11 * 3600);
-    expect(loadTime(storage, 11 * 3600).rate).toBe(1);
+    expect(loadTime(storage, 12 * 3600).seconds).toBe(12 * 3600);
+    expect(loadTime(storage, 12 * 3600).rate).toBe(0);
     storage.setItem(TIME_KEY, '{"seconds":"noon","rate":7}');
-    expect(loadTime(storage, 3600)).toMatchObject({ seconds: 3600, rate: 1 });
+    expect(loadTime(storage, 3600)).toMatchObject({ seconds: 3600, rate: 0 });
     storage.setItem(TIME_KEY, 'not json');
     expect(loadTime(storage, 3600).seconds).toBe(3600);
+    // A caller can still ask for a running default.
+    expect(loadTime(memory(), 3600, 1).rate).toBe(1);
+  });
+});
+
+describe('followTime (a guest reconciling with the host)', () => {
+  it('adopts the host rate and snaps to its time when they differ', () => {
+    const r = followTime(10 * 3600, 60, 14 * 3600, 600);
+    expect(r.seconds).toBe(14 * 3600);
+    expect(r.rate).toBe(600);
+    expect(r.changed).toBe(true);
+  });
+
+  it('snaps even for a small lag, however fast the clock runs (the old bug)', () => {
+    // At ×600 the old tolerance let a guest sit up to 10 min out of step.
+    const r = followTime(12 * 3600 - 30, 600, 12 * 3600, 600);
+    expect(r.changed).toBe(true);
+    expect(r.seconds).toBe(12 * 3600);
+  });
+
+  it('leaves the clock alone when already in step', () => {
+    const r = followTime(12 * 3600, 0, 12 * 3600 + TIME_SNAP / 2, 0);
+    expect(r.changed).toBe(false);
+    expect(r.rate).toBe(0);
+  });
+
+  it('still adopts a changed rate at the same time of day', () => {
+    const r = followTime(12 * 3600, 1, 12 * 3600, 0);
+    expect(r.changed).toBe(true);
+    expect(r.rate).toBe(0);
+  });
+
+  it('takes the short way round midnight', () => {
+    // 23:59:59 host vs 00:00:01 guest is 2 s apart, not nearly a day.
+    const near = followTime(1, 0, DAY_SECONDS - 1, 0);
+    expect(near.changed).toBe(true);
+    expect(near.seconds).toBe(DAY_SECONDS - 1);
+    const inStep = followTime(0, 0, DAY_SECONDS, 0);
+    expect(inStep.changed).toBe(false);
   });
 });
 
