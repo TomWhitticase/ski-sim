@@ -1,6 +1,6 @@
 import type { PerspectiveCamera, Scene, Vector3 } from 'three/webgpu';
 
-import { DAY_SECONDS, type TimeOfDay } from '../env/time-of-day';
+import { followTime, type TimeOfDay } from '../env/time-of-day';
 import type { SharedWeather } from '../env/weather-control';
 import { type GameRules, sameRules } from '../game/rules';
 import { MultiplayerMenu } from '../ui/multiplayer-menu';
@@ -417,13 +417,12 @@ export class Multiplayer {
   private follow(c: SharedClock): void {
     this.hostLift = { lift: c.lift, at: performance.now() };
     const clock = this.sim.clock;
-    // Time of day: adopt the rate, and the time unless it's already within a moment.
-    let d = (c.seconds - clock.seconds) % DAY_SECONDS;
-    if (d > DAY_SECONDS / 2) d -= DAY_SECONDS;
-    if (d < -DAY_SECONDS / 2) d += DAY_SECONDS;
-    if (Math.abs(d) > Math.max(2, c.rate) || clock.rate !== c.rate) {
-      clock.set(c.seconds);
-      clock.rate = c.rate;
+    // Time of day: adopt the host's rate, and snap to its time unless already in step, so
+    // the whole party shares one time of day however fast the clock runs.
+    const next = followTime(clock.seconds, clock.rate, c.seconds, c.rate);
+    if (next.changed) {
+      clock.set(next.seconds);
+      clock.rate = next.rate;
       this.sim.timeChanged();
     }
   }

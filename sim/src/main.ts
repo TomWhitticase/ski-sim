@@ -81,6 +81,7 @@ import { WeatherState } from './env/weather-control';
 import { CloudDeck } from './env/cloud-layer';
 import { sunlitAt, WeatherFx, windVelocity } from './env/weather-fx';
 import { planWeatherSites } from './env/weather-field';
+import { loadMonth } from './env/weather-calendar';
 import { weatherProvenance } from './env/weather-source';
 import { ObstacleIndex } from './features/obstacles';
 import { createBuildings } from './features/buildings';
@@ -759,6 +760,11 @@ async function main(): Promise<void> {
       multiplayer.weatherChanged();
     },
   });
+  // The calendar fetches one month of daily weather at the resort centre, cached.
+  const weatherCentre = frame.toLatLon(
+    (near.extent.west + near.extent.east) / 2,
+    (near.extent.south + near.extent.north) / 2,
+  );
   const weatherMenu = new WeatherMenu(
     $('#opt-weather'),
     weather,
@@ -767,6 +773,18 @@ async function main(): Promise<void> {
     (seconds) => simDate(seconds).getTime(),
     (choice) => weather.choose(choice),
     clockSet,
+    {
+      today: () => weather.today().date,
+      load: (year, month) =>
+        loadMonth(
+          resortId,
+          weatherCentre.lat,
+          weatherCentre.lon,
+          year,
+          month,
+          weather.today().date,
+        ),
+    },
   );
   const weatherFx = new WeatherFx(scene);
   // The cloud deck, seen from above and below; rebuilt when the field or the camera moves.
@@ -2598,6 +2616,7 @@ async function main(): Promise<void> {
     }
     const cloudWind = windVelocity(conditions.wind, conditions.windFrom, cloudWindV);
     clouds.blow(dt, cloudWind.x, cloudWind.z);
+    clouds.setDaylight(daylight(environment.sun.elevation).day);
     airfields?.update(weatherWind, conditions.windFrom, weatherClock);
     // Planes and helicopters fly through the weather's (gusting) wind and its air.
     const air = {

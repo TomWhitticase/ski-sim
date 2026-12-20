@@ -87,35 +87,80 @@ test('weather menu: conditions, one request per day, cached, and Clear', async (
   expect(url.searchParams.get('start_date')).toBe('2023-01-14');
   expect(url.searchParams.get('end_date')).toBe('2023-01-16');
 
+  // Each day's point data is one request (the hourly points); count just those.
+  const dayRequests = () =>
+    requests.filter((r) => new URL(r).searchParams.get('hourly')?.includes('temperature_2m'))
+      .length;
+  expect(dayRequests()).toBe(1);
+
   await page.keyboard.press('KeyC');
   const panel = page.locator('#opt-weather');
   await expect(panel).toBeVisible();
   await expect(panel.locator('.weather-summary')).toContainText(/Heavy snow · −\d+ °C · wind/);
   await expect(panel.locator('.weather-hour')).toHaveCount(24);
-  await expect(panel.locator('[data-mode="past"]')).toHaveClass(/selected/);
-  await expect(panel.locator('input[type="date"]')).toHaveValue('2023-01-15');
+  // Picking a past day shows the calendar, with the chosen day selected.
+  await expect(panel.locator('[data-chip="past"]')).toHaveClass(/selected/);
+  await expect(panel.locator('.cal-grid [data-date]')).toHaveCount(31); // January
+  await expect(panel.locator('.cal-cell[data-date="2023-01-15"]')).toHaveClass(/selected/);
   // The sun follows the date: the sim day is the picked one.
   expect(await page.evaluate(() => (window.__sim as unknown as Sim).weather.date)).toBe(
     '2023-01-15',
   );
   await page.screenshot({ path: 'test-results/weather/menu.png' });
 
-  // Another day: one more request; back to the first: from the cache.
-  await panel.locator('input[type="date"]').fill('2023-01-20');
+  // Another day on the calendar: one more day request; back to the first: from the cache.
+  await panel.locator('.cal-cell[data-date="2023-01-20"]').click();
   await page.waitForFunction(() => (window.__sim as unknown as Sim).weather.date === '2023-01-20');
   await page.waitForFunction(() => (window.__sim as unknown as Sim).weather.status === 'ready');
-  expect(requests).toHaveLength(6);
-  await panel.locator('input[type="date"]').fill('2023-01-15');
+  expect(dayRequests()).toBe(2);
+  await panel.locator('.cal-cell[data-date="2023-01-15"]').click();
   await page.waitForFunction(() => (window.__sim as unknown as Sim).weather.status === 'ready');
-  expect(requests).toHaveLength(6);
+  expect(dayRequests()).toBe(2); // served from the cache
 
   // Clear: no weather, the bluebird day, and it stays that way after a reload.
-  await panel.locator('[data-mode="clear"]').click();
+  await panel.locator('[data-chip="clear"]').click();
   await expect(panel.locator('.weather-summary')).toHaveText('Clear · no weather');
   expect(await page.evaluate(() => (window.__sim as unknown as Sim).weather.status)).toBe('off');
+  const total = requests.length;
   await page.reload();
   await page.waitForFunction(() => (window.__sim?.frames ?? 0) > 30, null, { timeout: 90_000 });
-  expect(requests).toHaveLength(6);
+  expect(requests).toHaveLength(total); // Clear fetches nothing on reload
+  expect(errors).toEqual([]);
+});
+
+test('weather presets: a set scene with no network, persisting across a reload', async ({
+  page,
+}) => {
+  const errors = watchErrors(page);
+  const requests: string[] = [];
+  page.on('request', (r) => r.url().includes('open-meteo') && requests.push(r.url()));
+  await page.goto(`/?resort=les-3-vallees&${POSES.wide}`);
+  await page.waitForFunction(() => (window.__sim?.frames ?? 0) > 30, null, { timeout: 90_000 });
+  await page.evaluate(() => document.body.classList.add('flying'));
+
+  await page.keyboard.press('KeyC');
+  const panel = page.locator('#opt-weather');
+  await expect(panel).toBeVisible();
+  // Clear by default: no weather, and no calendar.
+  await expect(panel.locator('[data-chip="clear"]')).toHaveClass(/selected/);
+
+  // Pick the Heavy snow preset: ready at once, from no network at all.
+  await panel.locator('[data-chip="preset:heavy-snow"]').click();
+  await expect
+    .poll(() => page.evaluate(() => (window.__sim as unknown as Sim).weather.status))
+    .toBe('ready');
+  await expect(panel.locator('.weather-summary')).toContainText(/Heavy snow · −\d+ °C · wind/);
+  await expect(panel.locator('.weather-status')).toContainText('a set scene');
+  await expect(panel.locator('.weather-hour')).toHaveCount(24);
+  expect(requests).toEqual([]);
+
+  // It's saved per resort: still Heavy snow after a reload, and still no network.
+  await page.reload();
+  await page.waitForFunction(() => (window.__sim?.frames ?? 0) > 30, null, { timeout: 90_000 });
+  await expect
+    .poll(() => page.evaluate(() => (window.__sim as unknown as Sim).weather.status))
+    .toBe('ready');
+  expect(requests).toEqual([]);
   expect(errors).toEqual([]);
 });
 
