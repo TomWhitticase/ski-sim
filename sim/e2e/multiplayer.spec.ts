@@ -635,7 +635,7 @@ test('a guest with its own saved time, speed and weather ends up matching the ho
   // Both clocks are paused now, so the guest's snaps to the host's exact time of day.
   const hostSeconds = await sim(host, (s) => s.clock.seconds);
   await expect
-    .poll(() => sim(guest, (s) => Math.abs(s.clock.seconds - hostSeconds)))
+    .poll(async () => Math.abs((await sim(guest, (s) => s.clock.seconds)) - hostSeconds))
     .toBeLessThanOrEqual(1);
 
   // The host clears the weather: it clears for the guest too.
