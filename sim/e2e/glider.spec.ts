@@ -60,6 +60,9 @@ test('P from a standstill on the snow says too slow instead of silently re-landi
 }) => {
   // On the flat (the frozen lake), standing still: a wing won't inflate.
   await start(page, 'at=45.28856,6.5752,2416&heading=90&pitch=0');
+  // Onto your skis if the pose link started in the drone (F lands it, standing still).
+  if ((await mode(page)) === 'DRONE') await page.keyboard.press('KeyF');
+  await expect.poll(() => mode(page)).toBe('SKI');
   await page.keyboard.press('KeyP');
   await page.waitForTimeout(150);
   // Stayed on skis, with a notice under the compass.
