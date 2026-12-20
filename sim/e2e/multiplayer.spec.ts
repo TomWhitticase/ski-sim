@@ -1,5 +1,7 @@
 import { type BrowserContext, expect, type Page, test } from '@playwright/test';
 
+import { allowFrameHold, startWhileOthersHold } from './frame-hold';
+
 import { answer, SCENES } from './weather-mock';
 
 // Two players on the frozen lake (ground ~2415.5 m): the host skis east, and the guest
@@ -35,6 +37,7 @@ const sim = <T>(page: Page, fn: (s: Sim) => T) =>
 
 async function open(context: BrowserContext, query: string, errors: string[]) {
   const page = await context.newPage();
+  await allowFrameHold(page);
   await page.addInitScript(() => {
     // A fake pointer lock that releases like the real one (N opens the Multiplayer
     // screen, which needs the mouse back).
@@ -55,8 +58,10 @@ async function open(context: BrowserContext, query: string, errors: string[]) {
   });
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-  await page.goto(`/?${NET}&${query}`);
-  await page.waitForFunction(() => (window.__sim?.frames ?? 0) > 10, null, { timeout: 90_000 });
+  await startWhileOthersHold(context, page, async () => {
+    await page.goto(`/?${NET}&${query}`);
+    await page.waitForFunction(() => (window.__sim?.frames ?? 0) > 10, null, { timeout: 90_000 });
+  });
   await page.evaluate(() => document.dispatchEvent(new Event('pointerlockchange')));
   return page;
 }
