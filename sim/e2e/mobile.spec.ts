@@ -1067,30 +1067,12 @@ test('touch: Quick settings from its button, each label kind on its own; HUD and
   await quickShot(page, 'quick-tablet');
 });
 
-test('touch: a hint offers what it is about with a button; the palette from Quick settings', async ({
-  page,
-}) => {
-  // Every hint seen but Quick settings'.
-  await page.addInitScript(() => {
-    if (sessionStorage.getItem('seeded')) return;
-    sessionStorage.setItem('seeded', '1');
-    localStorage.setItem(
-      'ski-sim.hints-seen',
-      JSON.stringify(['lift', 'pistes', 'peak', 'restaurant', 'map', 'palette']),
-    );
-  });
+test('touch: the palette from Quick settings', async ({ page }) => {
   await load(page, LAKE);
   const fingers = await Fingers.on(page);
   await tapToPlay(page, fingers);
-  const hint = page.locator('#hint');
-  await expect(hint).toBeVisible({ timeout: 20_000 });
-  await expect(hint).toHaveAttribute('data-hint', 'quick');
-  await expect(hint.locator('kbd')).toHaveCount(0); // no keys on touch
-  await expect(hint.locator('.hint-do')).toHaveText('Open');
-  await quickShot(page, 'hint-landscape');
-  const open = await centre(page, '#hint .hint-do');
+  const open = await centre(page, '#quick-button');
   await fingers.tap(open.x, open.y);
-  await expect(hint).toBeHidden();
   await expect(page.locator('#quick-settings')).toBeVisible();
   // Search from the panel: the palette, without the keyboard-only entries.
   await page.waitForTimeout(400); // the sheet slides up

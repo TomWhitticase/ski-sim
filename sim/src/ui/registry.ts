@@ -5,7 +5,7 @@ import type { IconName } from './icons';
  * The toggle and settings registry: one entry per thing the player can switch or do from
  * a key, a button or a menu (peak names, the HUD, the drone, the map, Options tabs...).
  * Every surface reads it: the key handler (`main.ts` act()), the Quick settings panel,
- * the command palette, the Display tab, the touch tools and the context hints. Adding a
+ * the command palette, the Display tab and the touch tools. Adding a
  * toggle is one entry (`ui/toggles.ts`); it then shows up everywhere.
  *
  * This module is pure (no DOM): the entries carry their own behaviour as closures.
