@@ -389,3 +389,124 @@ describe('SkierModel snowboard pose', () => {
     expect(Math.abs(foot.z + geoFor('regular').half)).toBeLessThan(0.02);
   });
 });
+
+describe('SkierModel hands and joints', () => {
+  const carve = (dir: number, extra: Partial<Stance> = {}) => {
+    const model = new SkierModel();
+    const up = new Vector3(dir * Math.sin(0.96), Math.cos(0.96), 0);
+    model.apply({ ...initialStance(), crouch: 0.4, lean: dir * 0.95, ...extra }, up);
+    return model;
+  };
+  const poses: [string, () => SkierModel][] = [
+    ['standing', () => withStance({})],
+    ['tucked', () => withStance({ crouch: 1, poleSweep: 1.3 })],
+    ['leaning back', () => withStance({ foreAft: -1 })],
+    ['leaning forward', () => withStance({ foreAft: 1 })],
+    ['arms forward', () => withStance({ armReach: 1 })],
+    ['arms back', () => withStance({ armReach: -1, crouch: 0.6 })],
+    ['carving left', () => carve(1)],
+    ['carving right', () => carve(-1)],
+    ['carving counter-rotated', () => carve(1, { counter: 0.55, twist: 0.3 })],
+    ['planting the left pole', () => carve(-1, { plant: [0.35, 0] })],
+    ['planting the right pole', () => withStance({ plant: [0, 0.6], crouch: 0.5 })],
+  ];
+  function withStance(extra: Partial<Stance>): SkierModel {
+    const model = new SkierModel();
+    model.apply({ ...initialStance(), ...extra });
+    return model;
+  }
+
+  it.each(poses)('keeps gloves and elbows out of the jacket, hips and thighs (%s)', (_, make) => {
+    const { clearance } = make();
+    for (const g of clearance.gloves) expect(g).toBeGreaterThanOrEqual(-1e-6);
+    for (const e of clearance.elbows) expect(e).toBeGreaterThanOrEqual(-1e-6);
+  });
+
+  it.each(poses)('keeps the knees apart and the hips off the snow (%s)', (_, make) => {
+    const { clearance } = make();
+    // Two knees (0.078 m spheres) never meet, and the pelvis stays well up.
+    expect(clearance.knees).toBeGreaterThan(0.17);
+    expect(clearance.hips).toBeGreaterThan(0.45);
+  });
+
+  it('stands athletic on the snow: knees bent, hands up in front', () => {
+    const model = new SkierModel();
+    model.apply(initialStance());
+    model.root.updateMatrixWorld(true);
+    const fist = model.root.getObjectByName('pole-glove')!;
+    // Hands forward of the hips (−z is forward) and above them.
+    const glove = fist.getWorldPosition(new Vector3());
+    expect(glove.z).toBeLessThan(-0.25);
+    expect(glove.y).toBeGreaterThan(0.85);
+  });
+
+  it('sits each pole glove on its grip with the gauntlet pointing up the forearm', () => {
+    for (const make of [() => withStance({}), () => carve(1), () => withStance({ crouch: 1 })]) {
+      const model = make();
+      model.root.updateMatrixWorld(true);
+      const gloves: Object3D[] = [];
+      model.root.traverse((o) => {
+        if (o.name === 'pole-glove') gloves.push(o);
+      });
+      expect(gloves).toHaveLength(2);
+      for (const [i, glove] of gloves.entries()) {
+        const gauntlet = glove.children[glove.children.length - 1]!;
+        const cuff = gauntlet.getWorldPosition(new Vector3());
+        const fist = glove.getWorldPosition(new Vector3());
+        // The sleeve's cuff band is on the gauntlet's axis and tucked into its open end.
+        const band = model.root.getObjectByName(i === 0 ? 'cuff-left' : 'cuff-right')!;
+        const axis = new Vector3(0, 1, 0).applyQuaternion(
+          gauntlet.getWorldQuaternion(new Quaternion()),
+        );
+        const sleeve = new Vector3(0, 1, 0).applyQuaternion(
+          band.getWorldQuaternion(new Quaternion()),
+        );
+        expect(Math.abs(axis.dot(sleeve))).toBeGreaterThan(0.99);
+        expect(distanceToAxis(cuff, band, false)).toBeLessThan(0.005);
+        expect(cuff.distanceTo(fist)).toBeLessThan(0.12);
+      }
+    }
+  });
+
+  it('gloves the bare hands holding the drone controller or in a cabin', () => {
+    const shown = (model: SkierModel) => {
+      let n = 0;
+      model.root.traverse((o) => {
+        if (o.name === 'hand-glove' && o.visible) n++;
+      });
+      return n;
+    };
+    const model = new SkierModel();
+    model.apply(initialStance());
+    expect(shown(model)).toBe(0);
+    model.setFlyingDrone(true);
+    model.apply(initialStance());
+    expect(shown(model)).toBe(2);
+    model.setFlyingDrone(false);
+    model.setStowed(true);
+    model.apply(initialStance());
+    expect(shown(model)).toBe(2);
+    model.setStowed(false);
+    model.setPoleless(true);
+    model.apply(initialStance());
+    expect(shown(model)).toBe(2);
+  });
+
+  it('plants the pole tip at the snow mid-plant, then trails it clear', () => {
+    const mid = withStance({ plant: [0.5, 0] });
+    expect(mid.clearance.tips[0]).toBeLessThan(0.05);
+    expect(mid.clearance.tips[0]).toBeGreaterThanOrEqual(0);
+    const done = withStance({ plant: [0.95, 0] });
+    expect(done.clearance.tips[0]).toBeGreaterThanOrEqual(0.05);
+  });
+});
+
+/** Distance from `p` to the axis of a limb stretched along its local y (see `stretch`). */
+function distanceToAxis(p: Vector3, limb: Object3D, clamp = true): number {
+  const a = limb.getWorldPosition(new Vector3());
+  const dir = new Vector3(0, 1, 0).applyQuaternion(limb.getWorldQuaternion(new Quaternion()));
+  const len = limb.getWorldScale(new Vector3()).y / 2;
+  const along = p.clone().sub(a).dot(dir);
+  const t = clamp ? Math.max(-len, Math.min(len, along)) : along;
+  return p.distanceTo(a.addScaledVector(dir, t));
+}

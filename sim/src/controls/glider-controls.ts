@@ -1,5 +1,6 @@
 import { cameraSettings } from './camera-settings';
 import {
+  BoxGeometry,
   BufferAttribute,
   BufferGeometry,
   DoubleSide,
@@ -55,7 +56,20 @@ const WING: WingSpec = {
   taper: 0.45,
   band: 3,
   colours: CELL_COLOURS,
-  hang: 1.45, // risers clip in around chest height
+  hang: 1.02, // risers clip in at the harness's carabiners, by the seated pilot's chest
+};
+/**
+ * The pilot sits in the harness (hips this high over the boots, legs forward) with a hand on
+ * each brake toggle: up by the risers in trim, pulled down by the brakes (S) and on the inside
+ * of a turn (`Stance.lean`). No poles: they're stowed for the flight.
+ */
+export const HARNESS = {
+  hipHeight: 0.62,
+  hipBack: 0.06,
+  feetForward: 0.3,
+  /** Toggle grip in trim (right hand; the left mirrors it), and how far full brakes pull it. */
+  toggle: { x: 0.32, y: 1.3, z: -0.1 },
+  brakePull: 0.4,
 };
 const CHASE_DISTANCE = 13;
 /** Seconds after launch before touching the snow counts as landing. */
@@ -165,7 +179,8 @@ export function createGliderRig(): GliderRig {
   root.name = 'glider';
   const swing = new Group();
   const pilot = new SkierModel();
-  swing.add(pilot.root, createWing(WING));
+  pilot.setPoleless(true);
+  swing.add(pilot.root, createWing(WING), createHarness());
   root.add(swing);
   return { root, swing, pilot };
 }
@@ -180,11 +195,37 @@ export function poseGlider(rig: GliderRig, position: Vector3, heading: number, b
   rig.swing.children.forEach((c) => c.position.set(0, -WING.height, 0));
 }
 
-/** Seated in the harness. */
-export function gliderStance(): Stance {
-  const stance = initialStance();
-  stance.crouch = 0.3;
-  stance.poleSweep = 1.2;
+/** The harness the pilot sits in: a seat board under the hips and a back up to the shoulders. */
+function createHarness(): Group {
+  const harness = new Group();
+  harness.name = 'harness';
+  const webbing = new MeshStandardNodeMaterial({ color: 0x1d2024, roughness: 0.8 });
+  const H = HARNESS;
+  const seat = new Mesh(new BoxGeometry(0.36, 0.05, 0.4), webbing);
+  seat.position.set(0, H.hipHeight - 0.13, H.hipBack - 0.02);
+  const back = new Mesh(new BoxGeometry(0.38, 0.5, 0.06), webbing);
+  back.position.set(0, H.hipHeight + 0.12, H.hipBack + 0.2);
+  back.rotation.x = -0.12;
+  for (const m of [seat, back]) {
+    m.castShadow = true;
+    harness.add(m);
+  }
+  return harness;
+}
+
+/**
+ * Seated in the harness with the hands on the brake toggles: `brake` 0–1 pulls both down,
+ * `turn` (-1 right … 1 left) the inside one.
+ */
+export function gliderStance(stance = initialStance(), brake = 0, turn = 0): Stance {
+  const H = HARNESS;
+  stance.crouch = 0;
+  stance.left.x = -0.12;
+  stance.right.x = 0.12;
+  stance.left.z = stance.right.z = -H.feetForward;
+  stance.sit = { amount: 1, height: H.hipHeight, back: H.hipBack };
+  stance.grip = { x: H.toggle.x, y: H.toggle.y - H.brakePull * brake, z: H.toggle.z };
+  stance.lean = turn;
   return stance;
 }
 
@@ -205,6 +246,9 @@ export class GliderControls {
   private readonly euler = new Euler(0, 0, 0, 'YXZ');
   /** Seconds since launch: touching the snow while the wing inflates isn't a landing. */
   private airTime = 0;
+  /** Where the hands are on the toggles: brakes 0–1, and the turn (-1 … 1). */
+  private brakeHand = 0;
+  private turnHand = 0;
 
   constructor(
     private readonly camera: PerspectiveCamera,
@@ -253,7 +297,7 @@ export class GliderControls {
 
   setView(view: 'first-person' | 'chase'): void {
     this.view = view;
-    this.pilot.setFirstPerson(view === 'first-person');
+    this.pilot.setFirstPerson(view === 'first-person', true);
   }
 
   /** Teleport: hang at the pose (eye altitude) with no momentum. */
@@ -287,12 +331,18 @@ export class GliderControls {
     this.look.apply(input);
     const turn = input.turn;
     this.airTime += dt;
+    const brake = input.down('KeyS');
     const touched = stepGlider(
       this.state,
-      { turn, bar: input.down('KeyW'), brake: input.down('KeyS') },
+      { turn, bar: input.down('KeyW'), brake },
       dt,
       this.groundHeight,
     );
+    // The hands follow the controls onto the toggles, smoothly.
+    const k = 1 - Math.exp(-8 * dt);
+    this.brakeHand += ((brake ? 1 : 0) - this.brakeHand) * k;
+    this.turnHand += (turn - this.turnHand) * k;
+    gliderStance(this.stance, this.brakeHand, this.turnHand);
     const landed = touched && this.airTime > LAUNCH_GRACE;
     if (touched && !landed) {
       // Still inflating: skim the snow and keep going.

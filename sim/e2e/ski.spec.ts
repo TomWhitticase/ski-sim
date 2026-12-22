@@ -91,9 +91,14 @@ test('looking down in first person shows your skis', async ({ page }) => {
       }
       return true;
     };
-    return { skis: seen('ski-left') && seen('ski-right'), body: seen('body') };
+    // The body is hidden but for the forearms and gloves holding the poles.
+    return {
+      skis: seen('ski-left') && seen('ski-right'),
+      body: seen('chest'),
+      forearms: seen('forearm-left') && seen('forearm-right'),
+    };
   });
-  expect(visible).toEqual({ skis: true, body: false });
+  expect(visible).toEqual({ skis: true, body: false, forearms: true });
   await page.screenshot({ path: 'test-results/views/ski-look-down.png' });
   await page.keyboard.up('Shift');
 });
@@ -241,7 +246,8 @@ test('above skating speed, W double-poles instead of skating', async ({ page }) 
       armReach.push(
         await page.evaluate(() => {
           const scene = (window.__sim as unknown as { scene: import('three').Scene }).scene;
-          return scene.getObjectByName('chest')!.position.z; // moves with the poling crunch
+          // The hips drop with the poling crunch (they stay over the boots, so not back).
+          return scene.getObjectByName('chest')!.position.y;
         }),
       );
     }
