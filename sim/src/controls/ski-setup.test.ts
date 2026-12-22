@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import { carveAccel, maxCarve, SKI } from './ski-physics';
+import { keyTurnRate } from './ski-steering';
+
 import {
   BASE_HANDLING,
   DEFAULT_HANDLING,
@@ -25,6 +28,11 @@ describe('skiHandling', () => {
       expect(DEFAULT_HANDLING[k], k).toBeCloseTo(1, 10);
     }
     expect(DEFAULT_HANDLING.stiffness).toBe(0);
+    // Carving: the real sidecut, and the physics' reference grip.
+    expect(DEFAULT_HANDLING.sidecutRadius).toBe(17);
+    expect(DEFAULT_HANDLING.sidecutRadius).toBe(SKI.sidecutRadius);
+    expect(DEFAULT_HANDLING.carveGrip).toBeCloseTo(BASE_HANDLING.carveGrip, 10);
+    expect(DEFAULT_HANDLING.carveGrip).toBe(SKI.carveGrip);
   });
 
   it('follows the rules of thumb', () => {
@@ -45,6 +53,20 @@ describe('skiHandling', () => {
     expect(h({ wax: 'race' }).snowFriction).toBeLessThan(h({ wax: 'unwaxed' }).snowFriction);
     expect(h({ tune: 'race' }).hardGrip).toBeGreaterThan(h({ tune: 'dull' }).hardGrip);
     expect(h({ mount: 3 }).pivotRate).toBeGreaterThan(h({ mount: -3 }).pivotRate);
+    // Carving: the sidecut sets the arc, longer edges and sharper tunes hold more.
+    const tightest = (x: ReturnType<typeof h>) => 1 / maxCarve(x, true, 5).curvature;
+    expect(tightest(h({ radius: 12 }))).toBeLessThan(tightest(h({ radius: 25 })));
+    expect(carveAccel(h({ length: 195 }), true, 15)).toBeGreaterThan(
+      carveAccel(h({ length: 160 }), true, 15),
+    );
+    expect(carveAccel(h({ tune: 'race' }), true, 15)).toBeGreaterThan(
+      carveAccel(h({ tune: 'dull' }), true, 15),
+    );
+    // Stiff skis need speed to bend into their arc; soft ones wash out sooner at speed.
+    expect(tightest(h({ flex: 10 }))).toBeGreaterThan(tightest(h({ flex: 2 })));
+    expect(carveAccel(h({ flex: 2 }), true, 35)).toBeLessThan(
+      carveAccel(h({ flex: 10 }), true, 35),
+    );
   });
 
   it('keeps every extreme setup playable', () => {
@@ -60,6 +82,17 @@ describe('skiHandling', () => {
       expect(h.powderFriction).toBeLessThan(0.15);
       expect(h.turnRate).toBeGreaterThan(0.6);
       expect(h.turnRate).toBeLessThan(1.8);
+      // Carving steering: up to its stable speed the edge still holds a real turn (over half
+      // a g) on hard snow, and less in powder; past it (the 140 cm noodle chatters from
+      // ~8 m/s) it still holds a third of a g at 15 m/s. The tightest carve at 10 m/s is a
+      // usable radius, and A/D still turn you at speed and briskly at a standstill.
+      expect(carveAccel(h, true, h.stableSpeed)).toBeGreaterThan(0.5 * SKI.gravity);
+      expect(carveAccel(h, false, h.stableSpeed)).toBeGreaterThan(0.4 * SKI.gravity);
+      expect(carveAccel(h, true, 15)).toBeGreaterThan(0.3 * SKI.gravity);
+      expect(1 / maxCarve(h, true, 10).curvature).toBeLessThan(25);
+      expect(1 / maxCarve(h, true, 10).curvature).toBeGreaterThan(4);
+      for (const v of [10, h.maxSpeed]) expect(keyTurnRate('carve', v, h)).toBeGreaterThan(0.45);
+      expect(keyTurnRate('carve', 1, h)).toBeGreaterThan(1);
     }
   });
 });
