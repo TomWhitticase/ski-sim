@@ -193,14 +193,15 @@ export function aoStrength(day: number): number {
 }
 
 /**
- * GTAO: contact shadow and crevices close by. Faded out by `far` (the 4 m terrain only gives
- * noise further off) and within `near` of the camera (first-person poles, a cabin's walls).
+ * GTAO: contact shadow and crevices close by. Full to `far[0]` m, gone by `far[1]`: further
+ * off, normals rebuilt from depth on snow seen at a grazing angle turn into a grey speckled
+ * band. Also faded within `near` of the camera (first-person poles, a cabin's walls).
  */
 export const AO = {
-  radius: 2.5,
-  thickness: 2,
-  scale: 1.3,
+  radius: 1.5,
+  thickness: 1.5,
+  scale: 1.1,
   samples: 16,
   near: [0.4, 1.6] as [number, number],
-  far: 500,
+  far: [60, 160] as [number, number],
 };

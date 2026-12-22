@@ -107,7 +107,7 @@ export class PostFx {
       this.disposables.push(gtao, smoothed);
       // Reversed depth: the sky is 0, and the view distance is near / depth.
       const dist = float(CAMERA.near).div(depth.r.max(1e-9));
-      const reach = smoothstep(AO.far, 80, dist)
+      const reach = smoothstep(AO.far[1], AO.far[0], dist)
         .mul(smoothstep(AO.near[0], AO.near[1], dist))
         .mul(this.aoStrength);
       const occlusion = depth.r
