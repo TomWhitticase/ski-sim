@@ -35,7 +35,7 @@ export const CAMERA = {
 };
 
 export const FLY = {
-  /** Default fly speed in m/s; adjusted with the mouse wheel. */
+  /** Default drone speed in m/s; adjusted with X / Z (`controls/drone-speed.ts`). */
   speed: 60,
   minSpeed: 2,
   maxSpeed: 1500,

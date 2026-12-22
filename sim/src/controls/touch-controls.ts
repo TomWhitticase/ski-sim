@@ -1,3 +1,4 @@
+import { DRONE_SPEED_KEYS } from './drone-speed';
 import { type Input } from './input';
 import { ICONS } from '../ui/icons';
 import {
@@ -50,16 +51,12 @@ interface ButtonSpec {
   when: (s: TouchState) => boolean;
   /** Held like a key while pressed... */
   hold?: string;
-  /** ...or does something on each press (repeating while held if `repeat`). */
+  /** ...or does something on each press. */
   press?: () => void;
-  repeat?: boolean;
   big?: boolean;
   /** Lit while this is true (a toggle that's on). */
   on?: (s: TouchState) => boolean;
 }
-
-/** How often a held +/- steps the fly speed (ms). */
-const REPEAT_MS = 140;
 
 /**
  * Touch play: a virtual thumbstick where the left thumb lands (and stays there), look-drag on the right half,
@@ -238,16 +235,14 @@ export class TouchControls {
         id: 'faster',
         label: 'Faster',
         icon: ICONS.plus,
-        press: () => (s.wheel -= 100),
-        repeat: true,
+        hold: DRONE_SPEED_KEYS.faster, // a tap steps it, holding ramps
         when: (st) => st.mode === 'fly',
       },
       {
         id: 'slower',
         label: 'Slower',
         icon: ICONS.minus,
-        press: () => (s.wheel += 100),
-        repeat: true,
+        hold: DRONE_SPEED_KEYS.slower,
         when: (st) => st.mode === 'fly',
       },
       {
@@ -410,8 +405,6 @@ export class TouchControls {
     this.stateKey = '';
   }
 
-  private repeatTimers = new Map<string, number>();
-
   private press(e: PointerEvent, spec: ButtonSpec, el: HTMLButtonElement): void {
     e.preventDefault();
     el.setPointerCapture(e.pointerId);
@@ -420,12 +413,6 @@ export class TouchControls {
     if (spec.hold) this.input.hold(spec.hold, true);
     if (spec.id === 'stop') this.stopping = true;
     spec.press?.();
-    if (spec.repeat) {
-      this.repeatTimers.set(
-        spec.id,
-        window.setInterval(() => spec.press?.(), REPEAT_MS),
-      );
-    }
   }
 
   private release(spec: ButtonSpec, el: HTMLButtonElement): void {
@@ -433,8 +420,6 @@ export class TouchControls {
     el.classList.remove('down');
     if (spec.hold) this.input.hold(spec.hold, false);
     if (spec.id === 'stop') this.stopping = false;
-    clearInterval(this.repeatTimers.get(spec.id));
-    this.repeatTimers.delete(spec.id);
   }
 
   /** Let go of the stick, the look drag and every button. */

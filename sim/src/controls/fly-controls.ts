@@ -2,6 +2,7 @@ import { Euler, type PerspectiveCamera, Vector3 } from 'three/webgpu';
 
 import { FLY } from '../config';
 import type { Pose } from '../nav/pose';
+import { DRONE_SPEED_KEYS, stepDroneSpeed } from './drone-speed';
 import { type Input, Look } from './input';
 
 export interface Bounds {
@@ -14,7 +15,7 @@ export interface Bounds {
 /**
  * Minecraft-style creative flight: WASD moves horizontally relative to where you face
  * (pitch doesn't affect it), Space rises, Shift descends, mouse looks around.
- * The mouse wheel changes fly speed. There's no body: you're a free camera (the skier
+ * X / Z change the drone speed (`drone-speed.ts`). There's no body: you're a free camera (the skier
  * you flew out of stays where you left it; see main.ts).
  */
 export class FlyControls {
@@ -26,6 +27,9 @@ export class FlyControls {
   private readonly velocity = new Vector3();
   private readonly target = new Vector3();
   private readonly euler = new Euler(0, 0, 0, 'YXZ');
+  /** How long the speed key has been held (s), and which way. */
+  private speedHeld = 0;
+  private speedDirection = 0;
 
   constructor(
     private readonly camera: PerspectiveCamera,
@@ -58,10 +62,7 @@ export class FlyControls {
   update(dt: number, input: Input): void {
     this.look.apply(input);
     this.applyRotation();
-    if (input.wheel !== 0) {
-      const factor = Math.pow(1.15, -Math.sign(input.wheel));
-      this.speed = Math.min(Math.max(this.speed * factor, FLY.minSpeed), FLY.maxSpeed);
-    }
+    this.updateSpeed(dt, input);
 
     const forward = input.forward;
     const strafe = -input.turn;
@@ -88,6 +89,29 @@ export class FlyControls {
       if (this.velocity.y < 0) this.velocity.y = 0;
     }
     this.applyRotation();
+  }
+
+  /** X faster, Z slower: a tap is a step, holding ramps (`stepDroneSpeed`). */
+  private updateSpeed(dt: number, input: Input): void {
+    const { faster, slower } = DRONE_SPEED_KEYS;
+    const up = input.down(faster) || input.wasPressed(faster);
+    const down = input.down(slower) || input.wasPressed(slower);
+    const direction = (up ? 1 : 0) - (down ? 1 : 0);
+    // A new press (or a switch from one key to the other) is a tap's step.
+    const pressed =
+      direction !== 0 &&
+      (direction !== this.speedDirection || input.wasPressed(direction > 0 ? faster : slower));
+    if (pressed) this.speedHeld = 0;
+    this.speed = stepDroneSpeed(
+      this.speed,
+      { direction, pressed },
+      this.speedHeld,
+      dt,
+      FLY.minSpeed,
+      FLY.maxSpeed,
+    );
+    this.speedDirection = direction;
+    this.speedHeld = direction === 0 ? 0 : this.speedHeld + dt;
   }
 
   private applyRotation(): void {

@@ -44,7 +44,7 @@ test('W flies forward (north when facing north) and the HUD reports speed', asyn
   expect(moving.altitude).toBeCloseTo(before.altitude, -1);
 });
 
-test('Ctrl does nothing in fly mode (no sprint): the wheel sets the speed', async ({ page }) => {
+test('Ctrl does nothing in fly mode (no sprint)', async ({ page }) => {
   await startFlying(page, 'at=45.2981,6.5803,2800&heading=0&pitch=0');
   await page.keyboard.down('KeyW');
   await page.waitForTimeout(1200);
@@ -143,19 +143,34 @@ test('4 toggles mountain restaurant names, and the choice persists', async ({ pa
   expect(await shown().count()).toBe(0);
 });
 
-test('the fly speed is shown, and the mouse wheel changes it', async ({ page }) => {
+test('the drone speed is shown: X / Z step it, holding ramps, the wheel does nothing', async ({
+  page,
+}) => {
   await startFlying(page, 'at=45.2981,6.5803,2800&heading=0&pitch=0');
   const shown = page.locator('#fly-speed');
+  const kmh = async () => parseFloat((await shown.locator('b').textContent()) ?? '');
   await expect(shown).toBeVisible();
   await expect(shown.locator('b')).toHaveText('216 km/h');
-  await page.mouse.move(800, 450);
-  await page.mouse.wheel(0, -100); // wheel up: faster
-  await page.waitForTimeout(100);
+  await expect(shown).toContainText('Z slower · X faster');
+  await page.keyboard.press('KeyX'); // a tap: one step faster
   await expect(shown.locator('b')).toHaveText('248 km/h');
-  await page.mouse.wheel(0, 100);
-  await page.mouse.wheel(0, 100);
-  await page.waitForTimeout(100);
+  await page.keyboard.press('KeyZ');
+  await expect(shown.locator('b')).toHaveText('216 km/h');
+  await page.keyboard.press('KeyZ');
   await expect(shown.locator('b')).toHaveText('188 km/h');
+  // The wheel no longer changes it.
+  await page.mouse.move(800, 450);
+  await page.mouse.wheel(0, -300);
+  await page.waitForTimeout(150);
+  await expect(shown.locator('b')).toHaveText('188 km/h');
+  // Held, it keeps going (geometrically), and stops when let go.
+  await hold(page, 'KeyX', 1500);
+  const fast = await kmh();
+  expect(fast).toBeGreaterThan(400);
+  await page.waitForTimeout(300);
+  expect(await kmh()).toBe(fast);
+  await hold(page, 'KeyZ', 2500);
+  expect(await kmh()).toBeLessThan(150);
   await page.keyboard.press('KeyF'); // skiing: no fly speed
   await expect(shown).toBeHidden();
 });
