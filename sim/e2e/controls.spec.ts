@@ -44,7 +44,7 @@ test('W flies forward (north when facing north) and the HUD reports speed', asyn
   expect(moving.altitude).toBeCloseTo(before.altitude, -1);
 });
 
-test('Ctrl does nothing in fly mode (no sprint): the wheel sets the speed', async ({ page }) => {
+test('Ctrl does nothing in fly mode (no sprint)', async ({ page }) => {
   await startFlying(page, 'at=45.2981,6.5803,2800&heading=0&pitch=0');
   await page.keyboard.down('KeyW');
   await page.waitForTimeout(1200);
@@ -143,19 +143,34 @@ test('4 toggles mountain restaurant names, and the choice persists', async ({ pa
   expect(await shown().count()).toBe(0);
 });
 
-test('the fly speed is shown, and the mouse wheel changes it', async ({ page }) => {
+test('the drone speed is shown: X / Z step it, holding ramps, the wheel does nothing', async ({
+  page,
+}) => {
   await startFlying(page, 'at=45.2981,6.5803,2800&heading=0&pitch=0');
   const shown = page.locator('#fly-speed');
+  const kmh = async () => parseFloat((await shown.locator('b').textContent()) ?? '');
   await expect(shown).toBeVisible();
   await expect(shown.locator('b')).toHaveText('216 km/h');
-  await page.mouse.move(800, 450);
-  await page.mouse.wheel(0, -100); // wheel up: faster
-  await page.waitForTimeout(100);
+  await expect(shown).toContainText('Z slower · X faster');
+  await page.keyboard.press('KeyX'); // a tap: one step faster
   await expect(shown.locator('b')).toHaveText('248 km/h');
-  await page.mouse.wheel(0, 100);
-  await page.mouse.wheel(0, 100);
-  await page.waitForTimeout(100);
+  await page.keyboard.press('KeyZ');
+  await expect(shown.locator('b')).toHaveText('216 km/h');
+  await page.keyboard.press('KeyZ');
   await expect(shown.locator('b')).toHaveText('188 km/h');
+  // The wheel no longer changes it.
+  await page.mouse.move(800, 450);
+  await page.mouse.wheel(0, -300);
+  await page.waitForTimeout(150);
+  await expect(shown.locator('b')).toHaveText('188 km/h');
+  // Held, it keeps going (geometrically), and stops when let go.
+  await hold(page, 'KeyX', 1500);
+  const fast = await kmh();
+  expect(fast).toBeGreaterThan(400);
+  await page.waitForTimeout(300);
+  expect(await kmh()).toBe(fast);
+  await hold(page, 'KeyZ', 2500);
+  expect(await kmh()).toBeLessThan(150);
   await page.keyboard.press('KeyF'); // skiing: no fly speed
   await expect(shown).toBeHidden();
 });
@@ -192,8 +207,8 @@ test('flying leaves your skier behind: F goes back to it, R skis from where you 
   expect(await skierShown()).toBe(true);
   expect(await holdingController()).toBe(true);
   await expect(page.locator('#fly-speed .lab').first()).toHaveText('Drone speed');
-  await page.keyboard.press('KeyV'); // no first or third person while flying
-  await expect(page.locator('#toggles [data-toggle="view"]')).toBeHidden();
+  // V works in the drone too (first person here: the playwright config's seed).
+  await expect(page.locator('#toggles [data-toggle="view"]')).toBeVisible();
   await hold(page, 'KeyW', 1200);
   expect((await hud(page)).lat).toBeGreaterThan(left.lat + 0.0003);
   await expect(page.locator('#labels .label-body')).toContainText('Your skier');
@@ -264,4 +279,88 @@ test('flying the drone, your skier stands holding its controller, watching the s
   await look(-0.45, 0.55, 2.0, 'drone-pilot-screen'); // over the shoulder
   await expect(page.locator('#fly-keys')).toBeVisible();
   await page.locator('#fly-keys').screenshot({ path: 'test-results/views/drone-keys.png' });
+});
+
+test('V flies the drone in third person: a chase camera behind your own drone', async ({
+  page,
+}) => {
+  // The chase camera's distance setting (Options → Camera) applies: 1.5 × the default.
+  await page.addInitScript(() =>
+    localStorage.setItem('ski-sim.camera', JSON.stringify({ chaseDistance: 1.5 })),
+  );
+  await startFlying(page, 'at=45.2968,6.5805,2380&heading=200&pitch=-6');
+  type V = { x: number; y: number; z: number };
+  const state = () =>
+    page.evaluate(() => {
+      const s = window.__sim as unknown as {
+        scene: import('three').Scene;
+        camera: { position: V };
+        fly: { position: V; view: string };
+        groundHeight: (x: number, z: number) => number;
+      };
+      const drone = s.scene.getObjectByName('own-drone')!;
+      const c = s.camera.position;
+      const p = s.fly.position;
+      return {
+        view: s.fly.view,
+        droneShown: drone.visible && drone.parent === s.scene,
+        boom: Math.hypot(c.x - p.x, c.y - p.y, c.z - p.z),
+        aboveGround: c.y - s.groundHeight(c.x, c.z),
+        chase: document.body.classList.contains('chase'),
+      };
+    });
+  // First person (the config's seed): the drone's own camera, no drone in view.
+  let now = await state();
+  expect(now.view).toBe('first-person');
+  expect(now.droneShown).toBe(false);
+  expect(now.boom).toBeLessThan(0.01);
+
+  await page.keyboard.press('KeyV');
+  await expect.poll(async () => (await state()).view).toBe('chase');
+  now = await state();
+  expect(now.chase).toBe(true);
+  expect(now.droneShown).toBe(true);
+  // 1.5 × (2.1 m back, 0.55 m up).
+  expect(now.boom).toBeGreaterThan(3.0);
+  expect(now.boom).toBeLessThan(3.6);
+  await expect(page.locator('#toggles [data-toggle="view"]')).not.toHaveClass(/on/);
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: 'test-results/views/drone-third-person.png' });
+  // Flying forward, it tilts nose down into the motion.
+  await page.keyboard.down('KeyW');
+  await page.waitForTimeout(900);
+  const tilt = await page.evaluate(
+    () =>
+      (window.__sim as unknown as { fly: { drone: { tilt: { pitch: number } } } }).fly.drone.tilt,
+  );
+  await page.screenshot({ path: 'test-results/views/drone-third-person-flying.png' });
+  await page.keyboard.up('KeyW');
+  expect(tilt.pitch).toBeLessThan(-0.2);
+
+  // Low over the snow looking up, the boom would go underground: it's pulled in instead.
+  await page.evaluate(() => {
+    const s = window.__sim as unknown as {
+      fly: { place: (p: object) => void; position: V };
+      groundHeight: (x: number, z: number) => number;
+    };
+    const p = s.fly.position;
+    s.fly.place({
+      east: p.x,
+      north: -p.z,
+      altitude: s.groundHeight(p.x, p.z) + 2.05,
+      heading: 200,
+      pitch: 80,
+    });
+  });
+  await page.waitForTimeout(400);
+  now = await state();
+  expect(now.aboveGround).toBeGreaterThan(0.3);
+  expect(now.boom).toBeLessThan(3); // shortened
+  await page.screenshot({ path: 'test-results/views/drone-third-person-low.png' });
+
+  // The choice is saved, and V goes back to first person.
+  expect(await page.evaluate(() => localStorage.getItem('ski-sim.view'))).toBe('chase');
+  await page.keyboard.press('KeyV');
+  await expect.poll(async () => (await state()).droneShown).toBe(false);
+  expect((await state()).boom).toBeLessThan(0.01);
 });

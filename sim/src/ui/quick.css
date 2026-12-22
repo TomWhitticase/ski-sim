@@ -131,11 +131,6 @@
   background: rgba(16, 21, 31, 0.78);
 }
 
-/* The drone has no first or third person, so V isn't listed. */
-body:not(.skiing) #toggles [data-toggle='view'] {
-  display: none;
-}
-
 body.quick-open #toggles {
   visibility: hidden;
 }
@@ -593,65 +588,6 @@ body.touch .palette-item kbd {
 
 body.touch .palette-item {
   min-height: 44px;
-}
-
-/* ---------- A context hint: one line, once ---------- */
-
-#hint {
-  position: absolute;
-  left: 50%;
-  bottom: 148px;
-  translate: -50% 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  max-width: min(560px, 80vw);
-  padding: 7px 8px 7px 12px;
-  font: 500 13.5px var(--font-ui);
-  pointer-events: auto;
-  animation: rise 0.22s var(--ease);
-}
-
-#hint[hidden] {
-  display: none;
-}
-
-#hint > svg {
-  width: 17px;
-  height: 17px;
-  flex: none;
-  opacity: 0.9;
-}
-
-#hint kbd {
-  margin: 0 3px;
-  background: var(--key-bg);
-  color: var(--key-fg);
-}
-
-#hint .hint-do {
-  padding: 5px 10px;
-  border: none;
-  border-radius: var(--r-chip);
-  background: var(--accent);
-  color: var(--on-accent);
-  font: 600 12.5px var(--font-ui);
-  cursor: pointer;
-}
-
-#hint .hint-close {
-  width: 26px;
-  height: 26px;
-  border: none;
-  border-radius: var(--r-chip);
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-}
-
-body.touch #hint {
-  bottom: auto;
-  top: calc((70px + env(safe-area-inset-top)) / var(--ui-scale));
 }
 
 /* H on a touchscreen: the HUD tool stays, dimmed, as the way back. */

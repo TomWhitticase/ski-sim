@@ -232,7 +232,7 @@ export class Hud {
 
   /**
    * The drone's set speed (fly mode; m/s) and how far along its range it is (0-1); null hides it.
-   * Changes give the readout a little bump so the wheel feels responsive.
+   * Changes give the readout a little bump so the keys feel responsive.
    */
   setFlySpeed(speed: number | null, fill = 0): void {
     const el = this.flySpeed;
@@ -246,7 +246,7 @@ export class Hud {
     el.innerHTML =
       `<span class="lab">Drone speed</span><b>${Math.round(speed * 3.6)}<span class="unit"> km/h</span></b>` +
       `<span class="bar"><i style="width:${width}%"></i></span>` +
-      '<span class="lab desktop-only">Scroll to change</span>';
+      '<span class="lab desktop-only">Z slower · X faster</span>';
     if (changed) {
       el.classList.add('bump');
       clearTimeout(this.bumpTimer);

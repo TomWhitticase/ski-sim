@@ -140,8 +140,6 @@ import { DisplayMenu } from './ui/display-menu';
 import { ICONS } from './ui/icons';
 import { OptionsTab } from './ui/options-hub';
 import { CommandPalette } from './ui/command-palette';
-import { HintToast } from './ui/hint-toast';
-import { HINT_TIMING, HintScheduler, HINTS } from './ui/hints';
 import { activePreset, applyPreset, PRESETS } from './ui/presets';
 import { QuickSettings } from './ui/quick-settings';
 import { Registry } from './ui/registry';
@@ -411,13 +409,13 @@ async function main(): Promise<void> {
   const settingsMenu = new SettingsMenu($('#opt-camera'), () => saveCamera(localStorage));
   $('#open-settings').addEventListener('click', () => settingsMenu.open());
   loadDisplay(localStorage, touch.kind === 'touch' ? { glass: 'light' } : {});
+  localStorage.removeItem('ski-sim.hints-seen'); // the context hints are gone
   applyDisplay();
   window.addEventListener('resize', () => applyDisplay());
   // Signposts are loaded once a map is ready; the readout follows the Display switch.
   let signposts: Signposts | null = null;
   const displayChanged = () => {
     saveDisplay(localStorage);
-    if (!displaySettings.tips) hints?.off();
     signposts?.setHintEnabled(displaySettings.signReadout);
     registry.changed('sign-readout');
   };
@@ -494,15 +492,11 @@ async function main(): Promise<void> {
     rules: gameRules,
     message: (rule) => ruleOffMessage(rule, inGame()),
   });
-  const displayMenu = new DisplayMenu($('#opt-display'), registry, displayChanged, () =>
-    hints?.reset(),
-  );
+  const displayMenu = new DisplayMenu($('#opt-display'), registry, displayChanged);
   // Quick settings (Tab, or its button under the minimap): the registry's panel entries.
   // Opening it on a desktop releases the mouse (the game carries on behind it); closing
   // it with a key, its ✕ or a click away captures it again (`resumePlay`, set below).
   let resumePlay = () => {};
-  /** The context hints, once a world is loaded (below). */
-  let hints: { seen(id: string): void; reset(): void; off(): void } | null = null;
   const quick = new QuickSettings(
     $<HTMLButtonElement>('#quick-button'),
     $('#quick-settings'),
@@ -550,7 +544,6 @@ async function main(): Promise<void> {
     {
       opening: () => {
         quick.close(false);
-        hints?.seen('palette');
         if (!input.touch) input.unlock();
       },
       closed: (resume) => {
@@ -915,6 +908,7 @@ async function main(): Promise<void> {
     maxZ: -farExtent.south - 500,
   };
   const fly = new FlyControls(camera, snowHeight, bounds);
+  scene.add(fly.drone.root);
   const ski = new SkiControls(
     camera,
     {
@@ -1459,6 +1453,7 @@ async function main(): Promise<void> {
     localStorage.getItem(VIEW_KEY) === 'first-person' ? 'first-person' : 'chase';
   const setView = (next: typeof view, announce = false) => {
     view = next;
+    fly.setView(view);
     ski.setView(view);
     glider.setView(view);
     sled.setView(view);
@@ -1514,6 +1509,7 @@ async function main(): Promise<void> {
       }
     }
     skydiver.setActive(mode === 'skydive');
+    fly.setActive(mode === 'fly');
     if (body === 'ski') ski.showFrozen();
     else if (body === 'glide') glider.showFrozen();
     else if (body === 'sled') sled.showFrozen();
@@ -1825,6 +1821,7 @@ async function main(): Promise<void> {
     passenger.sit(dt, parts);
   };
   hud.setMode(mode);
+  fly.setActive(mode === 'fly');
   hud.setFlyKeys(mode === 'fly' ? 'free' : null);
   document.body.classList.toggle('skiing', mode !== 'fly');
   applyRules = () => {
@@ -2036,56 +2033,6 @@ async function main(): Promise<void> {
     void input.lock();
   };
   registry.changed(null);
-  // Context hints: once each, the first time they're relevant, one at a time.
-  const hintToast = new HintToast($('#hint'));
-  const scheduler = new HintScheduler(localStorage);
-  let playing = 0;
-  let usedQuick = false;
-  hints = {
-    seen: (id) => scheduler.markSeen(id),
-    reset: () => scheduler.reset(),
-    off: () => hintToast.hide(),
-  };
-  // Found it yourself: no need to be told.
-  registry.subscribe((id, announce) => {
-    if (!id || !announce) return;
-    for (const h of HINTS) if (h.entry === id) scheduler.markSeen(h.id);
-  });
-  quick.onOpen = () => {
-    scheduler.markSeen('quick');
-    if (hintToast.shown?.id === 'quick') hintToast.hide();
-    usedQuick = true;
-  };
-  window.setInterval(() => {
-    const quiet =
-      input.locked &&
-      hudShown &&
-      !quick.isOpen &&
-      !palette.isOpen &&
-      !worldMap.isOpen &&
-      !sky.active &&
-      !document.querySelector('dialog[open]');
-    if (!quiet) return;
-    playing += 1;
-    if (!displaySettings.tips || hintToast.shown) return;
-    const relevant = new Set<string>(['quick']);
-    if (usedQuick || playing > 150) relevant.add('palette');
-    if (playing > 90) relevant.add('map');
-    if (!labels.isVisible('lift') && labels.anyInView('lift', camera, 1500)) relevant.add('lift');
-    if (!labels.isVisible('peak') && labels.anyInView('peak', camera, 12_000)) relevant.add('peak');
-    if (!labels.isVisible('restaurant') && labels.anyInView('restaurant', camera, 1200)) {
-      relevant.add('restaurant');
-    }
-    if (!pisteColours && mode === 'ski') {
-      const { east, north } = currentPose();
-      if (pisteLookup.at(east, north)) relevant.add('pistes');
-    }
-    const hint = scheduler.tick(relevant, playing, input.touch);
-    if (hint) {
-      const entry = hint.entry ? registry.get(hint.entry) : undefined;
-      hintToast.show(hint, entry, input.touch, HINT_TIMING.show);
-    }
-  }, 1000);
   document.addEventListener('keydown', (e) => {
     // Typing in the map search box or a name field (a focused checkbox or slider isn't).
     // Esc still closes the map from its search box.

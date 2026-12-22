@@ -34,8 +34,6 @@ export class QuickSettings {
   private refreshTimer = 0;
   /** Rendered above the groups (the presets, `ui/presets.ts`). */
   readonly top: HTMLElement;
-  /** Called each time it opens (the hints: you've found it). */
-  onOpen = () => {};
 
   constructor(
     private readonly button: HTMLButtonElement,
@@ -104,7 +102,6 @@ export class QuickSettings {
     if (this.isOpen) return;
     this.hooks.opening();
     this.panel.hidden = false;
-    this.onOpen();
     this.button.setAttribute('aria-expanded', 'true');
     document.body.classList.add('quick-open');
     this.refresh();
