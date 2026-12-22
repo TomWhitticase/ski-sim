@@ -14,10 +14,10 @@ test('ski setup modal: choose a preset, tweak a ski, and it persists after reloa
   await page.locator('#open-ski-setup').click();
   await expect(modal).toBeVisible();
   // Defaults to All-mountain.
-  await expect(modal.locator('.setup-preset.selected')).toHaveText('All-mountain');
+  await expect(modal.locator('.setup-preset[data-preset].selected')).toHaveText('All-mountain');
 
-  await modal.locator('.setup-preset', { hasText: 'Giant slalom' }).click();
-  await expect(modal.locator('.setup-preset.selected')).toHaveText('Giant slalom');
+  await modal.locator('.setup-preset[data-preset]', { hasText: 'Giant slalom' }).click();
+  await expect(modal.locator('.setup-preset[data-preset].selected')).toHaveText('Giant slalom');
   await expect(modal.locator('input[name="length"]')).toHaveValue('188');
   await expect(modal.locator('[data-field="profile"] .selected')).toHaveText('Camber');
   await page.screenshot({ path: 'test-results/views/ski-setup-modal.png' });
@@ -31,14 +31,14 @@ test('ski setup modal: choose a preset, tweak a ski, and it persists after reloa
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('ski-sim.ski-setup')!));
   expect(saved).toMatchObject({ length: 188, waist: 68, profile: 'camber', wax: 'race' });
   await page.locator('#open-ski-setup').click();
-  await expect(modal.locator('.setup-preset.selected')).toHaveText('Giant slalom');
+  await expect(modal.locator('.setup-preset[data-preset].selected')).toHaveText('Giant slalom');
 
   // Moving a slider makes it a custom setup; Reset goes back to All-mountain.
   await modal.locator('input[name="length"]').fill('170');
-  await expect(modal.locator('.setup-preset.selected')).toHaveCount(0);
+  await expect(modal.locator('.setup-preset[data-preset].selected')).toHaveCount(0);
   await expect(modal.locator('.setup-field', { hasText: 'Length' })).toContainText('170 cm');
   await modal.locator('.setup-reset').click();
-  await expect(modal.locator('.setup-preset.selected')).toHaveText('All-mountain');
+  await expect(modal.locator('.setup-preset[data-preset].selected')).toHaveText('All-mountain');
   await modal.locator('.modal-footer .modal-close').click();
   await expect(modal).toBeHidden();
 });
@@ -74,7 +74,7 @@ test('G opens the ski setup from the game and the skis change on the model', asy
   await page.keyboard.press('KeyG');
   const modal = page.locator('#opt-ski');
   await expect(modal).toBeVisible();
-  await modal.locator('.setup-preset', { hasText: 'Park' }).click();
+  await modal.locator('.setup-preset[data-preset]', { hasText: 'Park' }).click();
   expect(await skiLength()).toBeCloseTo(1.56, 2);
   await page.keyboard.press('KeyG');
   await expect(modal).toBeHidden();
@@ -105,7 +105,7 @@ test('chase view: skis in proportion to the skier, and following the setup', asy
   };
   await sideOn('ski-proportions');
   await page.keyboard.press('KeyG');
-  await page.locator('.setup-preset', { hasText: 'Freeride' }).click();
+  await page.locator('.setup-preset[data-preset]', { hasText: 'Freeride' }).click();
   await page.keyboard.press('KeyG');
   await sideOn('ski-proportions-freeride');
 });

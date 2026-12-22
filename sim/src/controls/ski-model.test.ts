@@ -1,4 +1,4 @@
-import { Box3, Object3D, Quaternion, Vector3 } from 'three/webgpu';
+import { Box3, Object3D, Quaternion, type SkinnedMesh, Vector3 } from 'three/webgpu';
 import { describe, expect, it } from 'vitest';
 
 import { createSkiGeometry, SkierModel, skiProfile } from './ski-model';
@@ -86,28 +86,19 @@ describe('SkierModel arms', () => {
 });
 
 describe('SkierModel snowboard hands', () => {
-  const gloves = (model: SkierModel) => {
-    const found: { visible: boolean; pos: Vector3 }[] = [];
-    model.root.updateMatrixWorld(true);
-    model.root.traverse((o) => {
-      if (o.name === 'board-glove')
-        found.push({ visible: o.visible, pos: o.getWorldPosition(new Vector3()) });
-    });
-    return found;
-  };
-
-  it('gives a boarder a glove on each bare hand, hidden for a skier', () => {
+  it("gloves a boarder's bare hands: each glove sits on its hand, straight on from the forearm", () => {
     const model = new SkierModel();
-    // Skiing: the gloves ride on the pole grips, so the bare-hand gloves stay hidden.
-    model.apply(initialStance());
-    const skiing = gloves(model);
-    expect(skiing).toHaveLength(2);
-    expect(skiing.every((g) => !g.visible)).toBe(true);
-    // On a board: both hands get a visible glove.
     model.setSnowboard(true);
     model.apply(initialStance());
-    const riding = gloves(model);
-    expect(riding.filter((g) => g.visible)).toHaveLength(2);
+    model.root.updateMatrixWorld(true);
+    expect(model.body.forearms.visible).toBe(true);
+    for (let i = 0; i < 2; i++) {
+      const glove = centroid(handVertices(model, i));
+      expect(glove.distanceTo(model.joints.palms[i]!)).toBeLessThan(0.02);
+      // Straight wrist: the palm is on from the elbow through the hand.
+      const arm = model.joints.palms[i]!.clone().sub(model.joints.elbows[i]!).normalize();
+      expect(model.joints.palms[i]!.clone().sub(glove).dot(arm)).toBeLessThan(0.02);
+    }
   });
 
   it('keeps the boarder hands above the board in a deep carve (both edges)', () => {
@@ -116,19 +107,25 @@ describe('SkierModel snowboard hands', () => {
       model.setSnowboard(true);
       const up = new Vector3(dir * Math.sin(0.9), Math.cos(0.9), 0);
       model.apply({ ...initialStance(), crouch: 0.4 }, up);
-      // Hands never drop into the deck/snow, and each wears a visible glove near that hand.
+      // Hands never drop into the deck/snow, and neither does any of the glove.
       for (const h of model.clearance.hands) expect(h).toBeGreaterThan(0.3);
-      const g = gloves(model).filter((x) => x.visible);
-      expect(g).toHaveLength(2);
+      model.root.updateMatrixWorld(true);
+      for (let i = 0; i < 2; i++)
+        for (const v of handVertices(model, i)) expect(v.y).toBeGreaterThan(0.2);
     }
   });
 
-  it('hides the boarder gloves in first person (the upper body is gone)', () => {
+  it('hides the boarder arms in first person (the upper body is gone)', () => {
     const model = new SkierModel();
     model.setSnowboard(true);
     model.setFirstPerson(true);
     model.apply(initialStance());
-    expect(gloves(model).some((g) => g.visible)).toBe(false);
+    expect(model.body.upper.visible).toBe(false);
+    expect(model.body.forearms.visible).toBe(false);
+    // A skier keeps their forearms and gloves (on the poles) in view.
+    model.setSnowboard(false);
+    expect(model.body.forearms.visible).toBe(true);
+    expect(model.body.upper.visible).toBe(false);
   });
 });
 
@@ -140,16 +137,13 @@ describe('SkierModel snowboard boot cuffs', () => {
   const cuffAlignment = (model: SkierModel) => {
     model.root.updateMatrixWorld(true);
     const dots: number[] = [];
-    for (const sideName of ['left', 'right'] as const) {
+    (['left', 'right'] as const).forEach((sideName, i) => {
       const cuff = model.root.getObjectByName(`boot-cuff-${sideName}`)!;
-      const shin = model.root.getObjectByName(`shin-${sideName}`)!;
-      // The shin cylinder's local +Y runs knee→ankle; the cuff should run the other way (up).
-      const shinDown = new Vector3(0, 1, 0).applyQuaternion(
-        shin.getWorldQuaternion(new Quaternion()),
-      );
+      // The shin runs up from the ankle to the knee; so should the cuff.
+      const shinUp = model.joints.knees[i]!.clone().sub(model.joints.ankles[i]!).normalize();
       const cuffUp = CUFF_AXIS.clone().applyQuaternion(cuff.getWorldQuaternion(new Quaternion()));
-      dots.push(cuffUp.dot(shinDown.negate()));
-    }
+      dots.push(cuffUp.dot(shinUp));
+    });
     return dots;
   };
 
@@ -175,12 +169,8 @@ describe('SkierModel snowboard boot cuffs', () => {
     };
     // The horizontal direction the shin leads from the ankle (ankle→knee).
     const shinFlat = (model: SkierModel, sideName: 'left' | 'right') => {
-      const shin = model.root.getObjectByName(`shin-${sideName}`)!;
-      const knee = model.root.getObjectByName(`knee-${sideName}`)!.getWorldPosition(new Vector3());
-      // The shin cylinder's local +Y runs knee→ankle; its far end is the ankle.
-      const down = new Vector3(0, 1, 0).applyQuaternion(shin.getWorldQuaternion(new Quaternion()));
-      const ankle = shin.getWorldPosition(new Vector3()).addScaledVector(down, shin.scale.y / 2);
-      const lean = knee.sub(ankle);
+      const i = sideName === 'left' ? 0 : 1;
+      const lean = model.joints.knees[i]!.clone().sub(model.joints.ankles[i]!);
       return new Vector3(lean.x, 0, lean.z);
     };
     const boardSetup = (angleFront: number, angleBack: number) => ({
@@ -433,63 +423,60 @@ describe('SkierModel hands and joints', () => {
     const model = new SkierModel();
     model.apply(initialStance());
     model.root.updateMatrixWorld(true);
-    const fist = model.root.getObjectByName('pole-glove')!;
     // Hands forward of the hips (−z is forward) and above them.
-    const glove = fist.getWorldPosition(new Vector3());
+    const glove = centroid(handVertices(model, 0));
     expect(glove.z).toBeLessThan(-0.25);
     expect(glove.y).toBeGreaterThan(0.85);
   });
 
-  it('sits each pole glove on its grip with the gauntlet pointing up the forearm', () => {
+  it('closes each glove round its pole grip, the gauntlet on the forearm', () => {
     for (const make of [() => withStance({}), () => carve(1), () => withStance({ crouch: 1 })]) {
       const model = make();
       model.root.updateMatrixWorld(true);
-      const gloves: Object3D[] = [];
-      model.root.traverse((o) => {
-        if (o.name === 'pole-glove') gloves.push(o);
-      });
-      expect(gloves).toHaveLength(2);
-      for (const [i, glove] of gloves.entries()) {
-        const gauntlet = glove.children[glove.children.length - 1]!;
-        const cuff = gauntlet.getWorldPosition(new Vector3());
-        const fist = glove.getWorldPosition(new Vector3());
-        // The sleeve's cuff band is on the gauntlet's axis and tucked into its open end.
-        const band = model.root.getObjectByName(i === 0 ? 'cuff-left' : 'cuff-right')!;
-        const axis = new Vector3(0, 1, 0).applyQuaternion(
-          gauntlet.getWorldQuaternion(new Quaternion()),
+      for (let i = 0; i < 2; i++) {
+        const pole = model.root.getObjectByName(i === 0 ? 'pole-left' : 'pole-right')!;
+        // The grip's axis runs through the fist.
+        const glove = centroid(handVertices(model, i));
+        const grip = pole.getWorldPosition(new Vector3());
+        const along = new Vector3(0, 1, 0).applyQuaternion(
+          pole.getWorldQuaternion(new Quaternion()),
         );
-        const sleeve = new Vector3(0, 1, 0).applyQuaternion(
-          band.getWorldQuaternion(new Quaternion()),
-        );
-        expect(Math.abs(axis.dot(sleeve))).toBeGreaterThan(0.99);
-        expect(distanceToAxis(cuff, band, false)).toBeLessThan(0.005);
-        expect(cuff.distanceTo(fist)).toBeLessThan(0.12);
+        const off = glove.clone().sub(grip);
+        expect(off.addScaledVector(along, -off.dot(along)).length()).toBeLessThan(0.03);
+        // The gauntlet sits on the line from the elbow to the palm, the sleeve's end inside it.
+        const elbow = model.joints.elbows[i]!;
+        const palm = model.joints.palms[i]!;
+        const gauntlet = centroid(gauntletVertices(model, i));
+        const axis = palm.clone().sub(elbow).normalize();
+        const g = gauntlet.clone().sub(elbow);
+        expect(g.clone().addScaledVector(axis, -g.dot(axis)).length()).toBeLessThan(0.005);
+        expect(gauntlet.distanceTo(palm)).toBeLessThan(0.1);
       }
     }
   });
 
-  it('gloves the bare hands holding the drone controller or in a cabin', () => {
-    const shown = (model: SkierModel) => {
-      let n = 0;
-      model.root.traverse((o) => {
-        if (o.name === 'hand-glove' && o.visible) n++;
-      });
-      return n;
-    };
+  it('gloves the hands holding the drone controller, in a cabin and on a glider', () => {
     const model = new SkierModel();
-    model.apply(initialStance());
-    expect(shown(model)).toBe(0);
     model.setFlyingDrone(true);
     model.apply(initialStance());
-    expect(shown(model)).toBe(2);
+    model.root.updateMatrixWorld(true);
+    const grips = model.root.getObjectByName('drone-controller')!;
+    expect(grips.visible).toBe(true);
+    for (let i = 0; i < 2; i++) {
+      const glove = centroid(handVertices(model, i));
+      expect(glove.distanceTo(model.joints.palms[i]!)).toBeLessThan(0.02);
+    }
     model.setFlyingDrone(false);
-    model.setStowed(true);
-    model.apply(initialStance());
-    expect(shown(model)).toBe(2);
-    model.setStowed(false);
-    model.setPoleless(true);
-    model.apply(initialStance());
-    expect(shown(model)).toBe(2);
+    for (const set of [() => model.setStowed(true), () => model.setPoleless(true)]) {
+      set();
+      model.apply(initialStance());
+      model.root.updateMatrixWorld(true);
+      expect(model.body.forearms.visible).toBe(true);
+      for (let i = 0; i < 2; i++)
+        expect(centroid(handVertices(model, i)).distanceTo(model.joints.palms[i]!)).toBeLessThan(
+          0.02,
+        );
+    }
   });
 
   it('plants the pole tip at the snow mid-plant, then trails it clear', () => {
@@ -501,12 +488,169 @@ describe('SkierModel hands and joints', () => {
   });
 });
 
-/** Distance from `p` to the axis of a limb stretched along its local y (see `stretch`). */
-function distanceToAxis(p: Vector3, limb: Object3D, clamp = true): number {
-  const a = limb.getWorldPosition(new Vector3());
-  const dir = new Vector3(0, 1, 0).applyQuaternion(limb.getWorldQuaternion(new Quaternion()));
-  const len = limb.getWorldScale(new Vector3()).y / 2;
-  const along = p.clone().sub(a).dot(dir);
-  const t = clamp ? Math.max(-len, Math.min(len, along)) : along;
-  return p.distanceTo(a.addScaledVector(dir, t));
+describe('SkierModel skinned body', () => {
+  const carving = (dir: number, extra: Partial<Stance> = {}) => {
+    const model = new SkierModel();
+    const up = new Vector3(dir * Math.sin(0.96), Math.cos(0.96), 0);
+    model.apply({ ...initialStance(), crouch: 0.4, lean: dir * 0.95, ...extra }, up);
+    return model;
+  };
+  const posed = (extra: Partial<Stance>, setup?: (m: SkierModel) => void) => {
+    const model = new SkierModel();
+    setup?.(model);
+    model.apply({ ...initialStance(), ...extra });
+    return model;
+  };
+  const seat = { amount: 1, height: 0.6, back: 0.48 };
+  const poses: [string, () => SkierModel][] = [
+    ['standing', () => posed({})],
+    ['tucked', () => posed({ crouch: 1, poleSweep: 1.3 })],
+    ['carving left', () => carving(1)],
+    ['carving right', () => carving(-1)],
+    ['counter-rotated', () => carving(1, { counter: 0.55, twist: 0.3 })],
+    ['planting a pole', () => carving(-1, { plant: [0.35, 0] })],
+    ['arms back', () => posed({ armReach: -1, crouch: 0.6 })],
+    ['seated', () => posed({ sit: seat, crouch: 0.62 })],
+    ['flying the drone', () => posed({}, (m) => m.setFlyingDrone(true))],
+    ['on a board', () => posed({ crouch: 0.4 }, (m) => m.setSnowboard(true))],
+  ];
+
+  /** Rest-pose vertices of the legs at a height (a ring round the limb), skinned. */
+  const legRing = (model: SkierModel, i: number, y: number) => {
+    const pos = model.body.legs.geometry.getAttribute('position');
+    const sx = i === 0 ? -1 : 1;
+    return skinned(
+      model.body.legs,
+      (k) => Math.abs(pos.getY(k) - y) < 1e-6 && pos.getX(k) * sx > 0,
+    );
+  };
+
+  it.each(poses)('keeps the knees round, not pinched or ballooned (%s)', (_, make) => {
+    const model = make();
+    model.root.updateMatrixWorld(true);
+    for (let i = 0; i < 2; i++) {
+      const ring = legRing(model, i, -0.03 - 0.43);
+      expect(ring.length).toBeGreaterThan(10);
+      const knee = model.joints.knees[i]!;
+      // The knee ring's radius at rest is ~0.076.
+      for (const v of ring) {
+        expect(v.distanceTo(knee)).toBeGreaterThan(0.06);
+        expect(v.distanceTo(knee)).toBeLessThan(0.076 * 1.65);
+      }
+    }
+  });
+
+  it.each(poses)('ends the pants in a bell over the boot cuff (%s)', (_, make) => {
+    const model = make();
+    model.root.updateMatrixWorld(true);
+    for (let i = 0; i < 2; i++) {
+      const hemY = -0.03 - (0.43 + 0.42 - 0.115);
+      const hem = centroid(legRing(model, i, hemY));
+      const ankle = model.joints.ankles[i]!;
+      const knee = model.joints.knees[i]!;
+      // On the shin, 11.5 cm up from the ankle (over the cuff's top), within a centimetre.
+      const want = ankle.clone().addScaledVector(knee.clone().sub(ankle).normalize(), 0.115);
+      expect(hem.distanceTo(want)).toBeLessThan(0.012);
+    }
+  });
+
+  it.each(poses)('joins the sleeve and forearm with no seam at the elbow (%s)', (_, make) => {
+    const model = make();
+    model.root.updateMatrixWorld(true);
+    const { upper, forearms } = model.body;
+    const up = upper.geometry.getAttribute('position');
+    const fa = forearms.geometry.getAttribute('position');
+    const key = (a: typeof up, k: number) =>
+      `${a.getX(k).toFixed(5)},${a.getY(k).toFixed(5)},${a.getZ(k).toFixed(5)}`;
+    const shared = new Map<string, number>();
+    for (let k = 0; k < up.count; k++) shared.set(key(up, k), k);
+    let matched = 0;
+    for (let k = 0; k < fa.count; k++) {
+      const j = shared.get(key(fa, k));
+      if (j === undefined) continue;
+      matched++;
+      const a = upper.getVertexPosition(j, new Vector3());
+      const b = forearms.getVertexPosition(k, new Vector3());
+      expect(a.distanceTo(b)).toBeLessThan(1e-5);
+    }
+    expect(matched).toBeGreaterThanOrEqual(2 * 18);
+  });
+
+  it.each(poses)('keeps the forearms and gloves out of the torso (%s)', (_, make) => {
+    const model = make();
+    model.root.updateMatrixWorld(true);
+    const { pelvis, chestQ } = model.joints;
+    const toChest = new Quaternion().copy(chestQ).invert();
+    const a = new Vector3(0, 0.14, 0);
+    const b = new Vector3(0, 0.42, 0);
+    let worst = Infinity;
+    for (const v of skinned(model.body.forearms)) {
+      // The torso as `keepOut` sees it: a capsule, wider than deep.
+      const p = v.clone().sub(pelvis).applyQuaternion(toChest);
+      p.x /= 1.25;
+      p.z /= 0.82;
+      const t = Math.max(0, Math.min(1, p.clone().sub(a).dot(b.clone().sub(a)) / 0.28 ** 2));
+      worst = Math.min(worst, p.distanceTo(a.clone().lerp(b, t)) - 0.15);
+    }
+    expect(worst).toBeGreaterThan(-0.015);
+  });
+});
+
+/** The skinned vertices of a mesh (in the model root's frame, which is the world here). */
+function skinned(mesh: SkinnedMesh, keep?: (i: number) => boolean): Vector3[] {
+  const out: Vector3[] = [];
+  const n = mesh.geometry.getAttribute('position').count;
+  for (let i = 0; i < n; i++)
+    if (!keep || keep(i)) out.push(mesh.getVertexPosition(i, new Vector3()));
+  return out;
+}
+
+const boneIndex = (model: SkierModel, name: string) =>
+  model.body.bones.findIndex((b) => b.name === name);
+
+/** Vertices skinned to one bone alone. */
+function onBone(
+  model: SkierModel,
+  mesh: SkinnedMesh,
+  bone: string,
+  extra?: (i: number) => boolean,
+) {
+  const b = boneIndex(model, bone);
+  const index = mesh.geometry.getAttribute('skinIndex');
+  const weight = mesh.geometry.getAttribute('skinWeight');
+  return skinned(
+    mesh,
+    (i) => index.getX(i) === b && weight.getX(i) > 0.999 && (!extra || extra(i)),
+  );
+}
+
+/** A glove's mitt (palm, knuckles, thumb), skinned. */
+function handVertices(model: SkierModel, i: number): Vector3[] {
+  return onBone(model, model.body.forearms, `hand-${i === 0 ? 'left' : 'right'}`);
+}
+
+/** A glove's gauntlet: the glove-coloured part rigid on the forearm. */
+function gauntletVertices(model: SkierModel, i: number): Vector3[] {
+  const tint = model.body.forearms.geometry.getAttribute('tint');
+  const glove = tint.getX(
+    // The first hand vertex has the glove's colour.
+    (() => {
+      const b = boneIndex(model, `hand-${i === 0 ? 'left' : 'right'}`);
+      const index = model.body.forearms.geometry.getAttribute('skinIndex');
+      for (let k = 0; k < index.count; k++) if (index.getX(k) === b) return k;
+      return 0;
+    })(),
+  );
+  return onBone(
+    model,
+    model.body.forearms,
+    `forearm-${i === 0 ? 'left' : 'right'}`,
+    (k) => Math.abs(tint.getX(k) - glove) < 1e-6 && tint.getW(k) === 0,
+  );
+}
+
+function centroid(points: Vector3[]): Vector3 {
+  const c = new Vector3();
+  for (const p of points) c.add(p);
+  return c.divideScalar(Math.max(points.length, 1));
 }
