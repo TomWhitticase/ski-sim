@@ -12,7 +12,9 @@ import {
   loadGraphics,
   minTerrainDetail,
   optionsEqual,
+  presetBase,
   presetFor,
+  reloadOptionsEqual,
   sanitizeGraphics,
   saveGraphics,
   setGraphicsPreset,
@@ -79,7 +81,18 @@ describe('Fast is genuinely lighter than Default', () => {
       shadows: 'low',
       renderScale: 'low',
       viewDistance: 'low',
+      ambientOcclusion: 'off',
+      bloom: 'off',
+      colourGrade: 'off',
     });
+  });
+
+  it('Default and Fancy run every screen effect', () => {
+    for (const p of ['default', 'fancy'] as const) {
+      expect(GRAPHICS_PRESETS[p].ambientOcclusion).toBe('on');
+      expect(GRAPHICS_PRESETS[p].bloom).toBe('on');
+      expect(GRAPHICS_PRESETS[p].colourGrade).toBe('on');
+    }
   });
 
   it('Default leaves every render-budget knob on full (no regression over the device tier)', () => {
@@ -191,6 +204,38 @@ describe('sanitize / persistence', () => {
 
   it('uses the documented localStorage key', () => {
     expect(GRAPHICS_KEY).toBe('ski-sim.graphics');
+  });
+});
+
+describe('screen effects', () => {
+  it('apply live: only the other options need a reload', () => {
+    expect(reloadOptionsEqual(opts({ bloom: 'off', ambientOcclusion: 'off' }), opts({}))).toBe(
+      true,
+    );
+    expect(reloadOptionsEqual(opts({ shadows: 'low' }), opts({}))).toBe(false);
+    expect(presetFor(opts({ colourGrade: 'off' }))).toBeNull();
+  });
+
+  it('a choice saved before they existed keeps its preset', () => {
+    const oldFast = {
+      terrainDetail: 'off',
+      shadows: 'low',
+      renderScale: 'low',
+      viewDistance: 'low',
+    };
+    expect(presetBase(oldFast)).toEqual(GRAPHICS_PRESETS.fast);
+    expect(loadGraphics(fakeGet(JSON.stringify(oldFast)))).toEqual(GRAPHICS_PRESETS.fast);
+    expect(presetBase({ terrainDetail: 'ultra' })).toEqual(GRAPHICS_PRESETS.fancy);
+    // An old Custom choice gets Default's effects.
+    expect(presetBase({ terrainDetail: 'ultra', shadows: 'low' })).toEqual(
+      GRAPHICS_PRESETS.default,
+    );
+    setGraphicsPreset('default');
+  });
+
+  it('sanitizes the switches', () => {
+    expect(sanitizeGraphics({ bloom: 'off' })).toEqual(opts({ bloom: 'off' }));
+    expect(sanitizeGraphics({ bloom: 'maybe' })).toEqual(GRAPHICS_PRESETS.default);
   });
 });
 

@@ -5,11 +5,13 @@ import {
   graphics,
   type GraphicsOptions,
   type GraphicsPreset,
-  optionsEqual,
   presetFor,
   QUALITY_LEVEL_LABELS,
   QUALITY_LEVEL_ORDER,
+  reloadOptionsEqual,
   setGraphicsPreset,
+  SWITCH_LABELS,
+  SWITCH_ORDER,
   TERRAIN_DETAIL_LABELS,
   TERRAIN_DETAIL_ORDER,
   terrainDetailCeiling,
@@ -20,10 +22,12 @@ import { OptionsTab } from './options-hub';
  * Graphics (Options): a preset picker (Fast / Default / Fancy) over the individual graphics
  * options, so the player chooses a look in one click or tunes a single option (then the preset
  * reads "Custom"). Mirrors the Ski-setup discipline switch and the Display glass radiogroup.
- * Every option feeds the renderer / shadows / terrain at world load, so a change is saved at once
- * and applied on the next world load — the panel shows an "Apply & reload" bar while the live
- * choice differs from what's currently rendering. Fast genuinely lightens slow GPUs (terrain
- * detail off, cheaper shadows, a 1× render-scale cap, shorter LOD); Default is today's look.
+ * Most options feed the renderer / shadows / terrain at world load, so a change is saved at once
+ * and applied on the next world load — the panel shows an "Apply & reload" bar while one of
+ * those differs from what's currently rendering. The screen effects (ambient occlusion, bloom,
+ * colour grade: `LIVE_OPTIONS`) apply at once through `onChange`. Fast genuinely lightens slow
+ * GPUs (terrain detail off, cheaper shadows, a 1× render-scale cap, shorter LOD, no screen
+ * effects); Default runs the full look.
  */
 export class GraphicsMenu extends OptionsTab {
   private readonly presetButtons: HTMLButtonElement[] = [];
@@ -50,7 +54,7 @@ export class GraphicsMenu extends OptionsTab {
     row.className = 'option-row';
     row.innerHTML =
       '<span class="option-label">Quality<small>Fast is the cheapest look (lighter shadows, ' +
-      'resolution and detail); Fancy the richest. Choosing one sets every option below.</small></span>' +
+      'resolution and detail, no screen effects); Fancy the richest. Choosing one sets every option below.</small></span>' +
       '<div class="setup-options" role="radiogroup" aria-label="Graphics preset"></div>';
     const group = row.querySelector('.setup-options')!;
     for (const p of GRAPHICS_PRESETS_ORDER) {
@@ -99,13 +103,34 @@ export class GraphicsMenu extends OptionsTab {
         QUALITY_LEVEL_LABELS,
       ),
     );
+
+    // Screen effects: applied at once, no reload.
+    const effects = section(body, 'Effects');
+    effects.append(
+      this.optionRow(
+        'ambientOcclusion',
+        'Ambient occlusion',
+        'Contact shadow where things meet the snow, in corners and under eaves. Swaps 4× ' +
+          'MSAA for SMAA edge smoothing.',
+        SWITCH_ORDER,
+        SWITCH_LABELS,
+      ),
+      this.optionRow('bloom', 'Bloom', 'A soft glow round the sun.', SWITCH_ORDER, SWITCH_LABELS),
+      this.optionRow(
+        'colourGrade',
+        'Colour grade',
+        'A filmic grade (a touch more colour and contrast) and a soft vignette.',
+        SWITCH_ORDER,
+        SWITCH_LABELS,
+      ),
+    );
     if (this.mobile) {
       const note = document.createElement('p');
       note.className = 'setup-hint';
       note.textContent = `On this device terrain detail is capped at ${
         TERRAIN_DETAIL_LABELS[terrainDetailCeiling(true)]
-      } to keep it smooth.`;
-      options.append(note);
+      } and the screen effects are off, to keep it smooth.`;
+      effects.append(note);
     }
 
     // Reload prompt (graphics options only take effect on the next world load).
@@ -190,8 +215,8 @@ export class GraphicsMenu extends OptionsTab {
     this.presetTag.textContent = active
       ? `${GRAPHICS_PRESET_LABELS[active]} preset selected.`
       : 'Custom — one or more options differ from a preset.';
-    // Show the reload prompt only once any option differs from what's on screen.
-    this.reloadBar.hidden = optionsEqual(graphics, this.rendered);
+    // Show the reload prompt only once an option that needs one differs from what's on screen.
+    this.reloadBar.hidden = reloadOptionsEqual(graphics, this.rendered);
   }
 }
 

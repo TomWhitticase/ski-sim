@@ -26,6 +26,7 @@
  * the live ones clearly separated when you add them.
  */
 
+import type { PostOptions } from './look';
 import type { Quality, TerrainDetailTier } from './quality';
 
 /** The named presets, cheapest first. */
@@ -66,11 +67,18 @@ export const TERRAIN_DETAIL_LABELS: Record<TerrainDetailLevel, string> = {
   ultra: 'Ultra',
 };
 
+/** A screen effect, on or off (post-processing: `render/look.ts` `lookEffects`). */
+export type Switch = 'off' | 'on';
+
+export const SWITCH_ORDER: readonly Switch[] = ['off', 'on'];
+
+export const SWITCH_LABELS: Record<Switch, string> = { off: 'Off', on: 'On' };
+
 /**
  * The full set of graphics options. One field per graphics feature; add more as they land.
  * Every field must be a small enum/scalar with a value in each preset below.
  */
-export interface GraphicsOptions {
+export interface GraphicsOptions extends PostOptions {
   /** Procedural close-up terrain detail (`config.TERRAIN_DETAIL`). */
   terrainDetail: TerrainDetailLevel;
   /** Shadow cost: `low` drops a cascade, halves the map size and the distance. */
@@ -96,16 +104,51 @@ export const TERRAIN_DETAIL_TIERS: Record<TerrainDetailLevel, TerrainDetailTier>
 
 /**
  * The look each preset commits to. **Fast** is genuinely lighter for slow GPUs — not just the
- * terrain detail off, but a cheaper shadow budget, a 1× render-scale cap and shorter tree/terrain
- * LOD too. **Default** leaves every render-budget knob on `full` (the device tier's own value), so
- * it is exactly today's look on both desktop and phone — no regression. **Fancy** adds the richest
- * terrain detail on top of the device budget.
+ * terrain detail off, but a cheaper shadow budget, a 1× render-scale cap, shorter tree/terrain
+ * LOD and no post-processing (the direct render with MSAA). **Default** leaves every
+ * render-budget knob on `full` (the device tier's own value) and runs the post stack (GTAO +
+ * SMAA, bloom, grade and vignette: `render/look.ts`). **Fancy** adds the richest terrain
+ * detail on top. Phones never run the post stack (`lookEffects` caps it, like terrain detail).
  */
 export const GRAPHICS_PRESETS: Record<GraphicsPreset, GraphicsOptions> = {
-  fast: { terrainDetail: 'off', shadows: 'low', renderScale: 'low', viewDistance: 'low' },
-  default: { terrainDetail: 'high', shadows: 'full', renderScale: 'full', viewDistance: 'full' },
-  fancy: { terrainDetail: 'ultra', shadows: 'full', renderScale: 'full', viewDistance: 'full' },
+  fast: {
+    terrainDetail: 'off',
+    shadows: 'low',
+    renderScale: 'low',
+    viewDistance: 'low',
+    ambientOcclusion: 'off',
+    bloom: 'off',
+    colourGrade: 'off',
+  },
+  default: {
+    terrainDetail: 'high',
+    shadows: 'full',
+    renderScale: 'full',
+    viewDistance: 'full',
+    ambientOcclusion: 'on',
+    bloom: 'on',
+    colourGrade: 'on',
+  },
+  fancy: {
+    terrainDetail: 'ultra',
+    shadows: 'full',
+    renderScale: 'full',
+    viewDistance: 'full',
+    ambientOcclusion: 'on',
+    bloom: 'on',
+    colourGrade: 'on',
+  },
 };
+
+/**
+ * Options that apply live, without a reload (the post-processing pipeline is rebuilt in
+ * place: `render/post.ts`). Everything else is read at world load.
+ */
+export const LIVE_OPTIONS: readonly (keyof GraphicsOptions)[] = [
+  'ambientOcclusion',
+  'bloom',
+  'colourGrade',
+];
 
 /** The highest terrain-detail level a device tier will run (the cap applied at resolve). */
 export function terrainDetailCeiling(mobile: boolean): TerrainDetailLevel {
@@ -156,6 +199,11 @@ export function optionsEqual(a: GraphicsOptions, b: GraphicsOptions): boolean {
   return OPTION_KEYS.every((k) => a[k] === b[k]);
 }
 
+/** Equal in every option that needs a reload (the live ones may differ). */
+export function reloadOptionsEqual(a: GraphicsOptions, b: GraphicsOptions): boolean {
+  return OPTION_KEYS.every((k) => LIVE_OPTIONS.includes(k) || a[k] === b[k]);
+}
+
 /** The preset these options match exactly, or `null` ("Custom") if none does. */
 export function presetFor(options: GraphicsOptions): GraphicsPreset | null {
   return GRAPHICS_PRESETS_ORDER.find((p) => optionsEqual(GRAPHICS_PRESETS[p], options)) ?? null;
@@ -182,6 +230,10 @@ export function isQualityLevel(v: unknown): v is QualityLevel {
   return v === 'full' || v === 'low';
 }
 
+export function isSwitch(v: unknown): v is Switch {
+  return v === 'off' || v === 'on';
+}
+
 export const GRAPHICS_KEY = 'ski-sim.graphics';
 
 /** The live options (mutated in place by the menu; read by `applyGraphics` at load). */
@@ -198,7 +250,24 @@ export function sanitizeGraphics(
     shadows: isQualityLevel(r.shadows) ? r.shadows : fallback.shadows,
     renderScale: isQualityLevel(r.renderScale) ? r.renderScale : fallback.renderScale,
     viewDistance: isQualityLevel(r.viewDistance) ? r.viewDistance : fallback.viewDistance,
+    ambientOcclusion: isSwitch(r.ambientOcclusion) ? r.ambientOcclusion : fallback.ambientOcclusion,
+    bloom: isSwitch(r.bloom) ? r.bloom : fallback.bloom,
+    colourGrade: isSwitch(r.colourGrade) ? r.colourGrade : fallback.colourGrade,
   };
+}
+
+/**
+ * The preset to fill missing options from: the one every option that *was* saved matches
+ * (a Fast saved before the screen effects existed stays Fast, with them off), else Default.
+ */
+export function presetBase(saved: unknown): GraphicsOptions {
+  const r = (saved && typeof saved === 'object' ? saved : {}) as Record<string, unknown>;
+  const keys = OPTION_KEYS.filter((k) => k in r);
+  if (keys.length === 0) return GRAPHICS_PRESETS[defaultPreset()];
+  const match = GRAPHICS_PRESETS_ORDER.find((p) =>
+    keys.every((k) => GRAPHICS_PRESETS[p][k] === r[k]),
+  );
+  return GRAPHICS_PRESETS[match ?? defaultPreset()];
 }
 
 /**
@@ -210,7 +279,10 @@ export function loadGraphics(storage: Pick<Storage, 'getItem'>): GraphicsOptions
   const start = GRAPHICS_PRESETS[defaultPreset()];
   try {
     const saved: unknown = JSON.parse(storage.getItem(GRAPHICS_KEY) ?? 'null');
-    return Object.assign(graphics, saved ? sanitizeGraphics(saved, start) : { ...start });
+    return Object.assign(
+      graphics,
+      saved ? sanitizeGraphics(saved, presetBase(saved)) : { ...start },
+    );
   } catch {
     return Object.assign(graphics, { ...start });
   }

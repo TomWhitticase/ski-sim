@@ -22,7 +22,7 @@ import {
   Color,
   Float32BufferAttribute,
   Mesh,
-  MeshLambertNodeMaterial,
+  MeshStandardNodeMaterial,
   type Scene,
   type Vector3,
 } from 'three/webgpu';
@@ -84,7 +84,14 @@ export class CloudDeck {
     // Cover (0..1) and the surface's height over the ground (m), per vertex.
     g.setAttribute('cover', new BufferAttribute(new Float32Array(N * N), 1));
     g.setAttribute('clear', new BufferAttribute(new Float32Array(N * N), 1));
-    const material = new MeshLambertNodeMaterial({ transparent: true, depthWrite: false });
+    // Standard, not Lambert: Lambert takes no diffuse light from the sky image
+    // (`env/sky-light.ts`), so under a clear sky the deck went tan. Matte, no metal.
+    const material = new MeshStandardNodeMaterial({
+      transparent: true,
+      depthWrite: false,
+      roughness: 1,
+      metalness: 0,
+    });
     const xz = positionWorld.xz;
     const drifted = xz.add(this.drift);
     // Billows: domain-warped and multi-scale, so the surface heaves in varied, rounded
@@ -116,12 +123,8 @@ export class CloudDeck {
     const rgb = vec3(colour.r, colour.g, colour.b);
     material.colorNode = rgb.mul(shade);
     // The underside carries a soft self-glow by day, so a ceiling of cloud reads as bright
-    // overcast grey, not a dark slab the lights never reach from below. (emissiveNode lives
-    // on NodeMaterial; the Lambert subtype's types don't list it.)
-    if (up < 0)
-      (material as unknown as { emissiveNode: unknown }).emissiveNode = rgb
-        .mul(shade)
-        .mul(this.dayLight.mul(0.42));
+    // overcast grey, not a dark slab the lights never reach from below.
+    if (up < 0) material.emissiveNode = rgb.mul(shade).mul(this.dayLight.mul(0.42));
     const mesh = new Mesh(g, material);
     mesh.name = name;
     mesh.frustumCulled = false;
