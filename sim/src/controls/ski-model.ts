@@ -33,6 +33,7 @@ import {
 } from './board-stance';
 import { DEFAULT_BOARD_SETUP, type BoardSetup } from './discipline';
 import { headGeometries } from './skier-head';
+import { RiggedSkier, rigFromUrl } from './rigged-skier';
 import { DEFAULT_SETUP, type SkiDimensions, type SkiSetup, skiDimensions } from './ski-setup';
 import type { SkiPose, Stance } from './ski-stance';
 
@@ -320,6 +321,81 @@ export class SkierModel {
     this.root.add(this.board);
 
     this.buildFigure(mat, poleShaft, poleGrip, glove);
+    // EXPERIMENT (#36): an artist-made rigged body instead of the code-built one (?skier=).
+    const spec = rigFromUrl();
+    if (spec) {
+      this.rig = new RiggedSkier(spec, () => this.rigReady());
+      this.root.add(this.rig.root);
+    }
+  }
+
+  /** EXPERIMENT (#36): the loaded rigged body, driven from this model's joints. */
+  rig: RiggedSkier | null = null;
+
+  private rigReady(): void {
+    const rig = this.rig!;
+    // Take the code-built body out of the scene (it's still solved: the rig reads its joints).
+    const keep = new Set<object>([this.head, this.controller.root]);
+    const helmet = new URLSearchParams(location.search).get('helmet') !== '0';
+    if (!helmet) keep.delete(this.head);
+    // A real face under the helmet and goggles: no neck gaiter (?gaiter=1 keeps it).
+    if (new URLSearchParams(location.search).get('gaiter') !== '1')
+      this.head.children[0]?.removeFromParent();
+    this.head.scale.setScalar(rig.spec.helmetScale ?? 1.12);
+    for (const c of [...this.chest.children]) if (!keep.has(c)) this.chest.remove(c);
+    for (const limb of this.limbs) for (const m of Object.values(limb)) this.figure.remove(m);
+    rig.setJacket(this.jacketColour);
+    if (this.lastStance) this.apply(this.lastStance, this.lastUp);
+    this.setFirstPerson(this.firstPerson, this.firstPersonLegs);
+  }
+
+  private updateRig(): void {
+    const rig = this.rig;
+    if (!rig?.isReady) return;
+    const ends = (m: Mesh): [Vector3, Vector3] => {
+      const d = new Vector3(0, m.scale.y / 2, 0).applyQuaternion(m.quaternion);
+      return [m.position.clone().sub(d), m.position.clone().add(d)];
+    };
+    const l = this.limbs[0]!;
+    const r = this.limbs[1]!;
+    const rigs = [this.skis.left, this.skis.right];
+    for (const g of rigs) g.group.updateMatrix();
+    const ankles = rigs.map((g) =>
+      new Vector3(0, ANKLE_HEIGHT, 0.03).applyMatrix4(g.group.matrix),
+    ) as [Vector3, Vector3];
+    const hips = [ends(l.thigh)[0], ends(r.thigh)[0]] as [Vector3, Vector3];
+    const chestUp = new Vector3(0, 1, 0).applyQuaternion(this.chest.quaternion);
+    const up = this.lastUp.clone().lerp(chestUp, 0.35).normalize();
+    const x = hips[1].clone().sub(hips[0]).normalize();
+    const y = up.addScaledVector(x, -up.dot(x)).normalize();
+    const z = x.clone().cross(y);
+    const pelvisQ = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(x, y, z));
+    const poles = this.poles[0]!.visible && !this.flyingDrone;
+    const thumbs = this.poles.map((p) =>
+      poles
+        ? new Vector3(0, 1, 0).applyQuaternion(p.quaternion)
+        : new Vector3(0, 0.3, -1).applyQuaternion(this.chest.quaternion),
+    ) as [Vector3, Vector3];
+    rig.update({
+      pelvis: this.chest.position.clone(),
+      pelvisQ,
+      chestQ: this.chest.quaternion.clone(),
+      headQ: this.chest.quaternion.clone().multiply(this.head.quaternion),
+      hips,
+      knees: [ends(l.thigh)[1], ends(r.thigh)[1]],
+      ankles,
+      feetQ: [rigs[0]!.group.quaternion.clone(), rigs[1]!.group.quaternion.clone()],
+      elbows: [ends(l.upperArm)[1], ends(r.upperArm)[1]],
+      wrists: [ends(l.cuff)[1], ends(r.cuff)[1]],
+      thumbs,
+    });
+    // The helmet goes on the model's head.
+    if (this.head.parent) {
+      const lift = rig.spec.helmetLift ?? 0.1;
+      const headQ = this.chest.quaternion.clone().multiply(this.head.quaternion);
+      const p = new Vector3(0, lift, 0.0).applyQuaternion(headQ).add(rig.headPos);
+      this.head.position.copy(p.applyMatrix4(inverse.copy(this.chest.matrix).invert()));
+    }
   }
 
   private buildFigure(
@@ -648,6 +724,16 @@ export class SkierModel {
     this.firstPerson = firstPerson;
     this.firstPersonLegs = legs;
     this.figure.visible = !firstPerson || legs || !this.snowboard;
+    if (this.rig?.isReady) {
+      // In first person the rigged body is hidden (the camera would sit inside its neck) and
+      // the code-built forearms and legs come back, exactly as without it.
+      this.rig.root.visible = !firstPerson;
+      for (const limb of this.limbs)
+        for (const m of Object.values(limb)) {
+          if (firstPerson) this.figure.add(m);
+          else this.figure.remove(m);
+        }
+    }
     const upper = !firstPerson;
     const showLegs = !firstPerson || legs;
     this.upperArmsVisible = upper;
@@ -666,7 +752,11 @@ export class SkierModel {
   private jacket!: MeshStandardNodeMaterial;
 
   /** Jacket colour (CSS colour; null = the default teal). Multiplayer: the player's colour. */
+  private jacketColour: string | null = null;
+
   setJacket(colour: string | null): void {
+    this.jacketColour = colour;
+    this.rig?.setJacket(colour);
     this.jacket.color.set(colour ?? JACKET);
   }
 
@@ -686,6 +776,11 @@ export class SkierModel {
 
   /** `up`: the direction the body balances along, in the skier's (slope-aligned) frame. */
   apply(stance: Stance, up: Vector3 = Y_AXIS): void {
+    this.applyCore(stance, up);
+    this.updateRig();
+  }
+
+  private applyCore(stance: Stance, up: Vector3 = Y_AXIS): void {
     this.lastStance = stance;
     this.lastUp.copy(up);
     // On a board: ride sideways (riding, and standing on it flying the drone), or seated on a

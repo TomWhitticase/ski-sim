@@ -42,3 +42,6 @@ __pycache__/
 
 # Local review reports (screenshots, not for the repo)
 reports/
+
+# EXPERIMENT #36: third-party models, never committed
+sim/dev-models/
