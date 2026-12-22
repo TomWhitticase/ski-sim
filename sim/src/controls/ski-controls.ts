@@ -29,6 +29,7 @@ import {
 } from './discipline';
 import { type BoardGeometry, boardFeet, boardGeometry } from './board-stance';
 import { initialStance, type Stance, updateStance } from './ski-stance';
+import { type Activity, initialMotion, updateMotion } from './ski-motion';
 import { carveIntent, keyTurnRate, STEER, type SteeringMode } from './ski-steering';
 import type { SnowContact } from '../fx/intensity';
 
@@ -64,6 +65,21 @@ const BALANCE_RATE = 6;
 const ZERO = new Vector3();
 const RIDING_STANCE = initialStance();
 const RIDING_FEET = { left: { ...RIDING_STANCE.left }, right: { ...RIDING_STANCE.right } };
+/**
+ * Camera motion (Options → Camera, `cameraSettings.cameraMotion`, off by default): the chase
+ * camera is pushed against the skier's acceleration (m per m/s², at most `maxLag` m) and eases
+ * back at `follow` /s; it rolls `roll` × the body's lean, and shakes up to `shake` m from
+ * `shakeFrom` to `shakeFull` m/s. All scaled by the setting.
+ */
+export const CAMERA_MOTION = {
+  accelLag: 0.09,
+  maxLag: 1.2,
+  follow: 4,
+  roll: 0.12,
+  shake: 0.012,
+  shakeFrom: 12,
+  shakeFull: 32,
+};
 
 export type SkiCamera = 'first-person' | 'chase';
 
@@ -146,6 +162,16 @@ export class SkiControls {
   landing: Landing | null = null;
   /** The last landing that came out of the air (for tests and the HUD). */
   lastLanding: Landing | null = null;
+  /** Secondary motion (absorption, pole plants, counter-rotation, springs; `ski-motion.ts`). */
+  readonly motion = initialMotion();
+  /** What the model shows (and others see): the stance with the motion folded in. */
+  private readonly shown: Stance = { ...initialStance(), plant: [0, 0], counter: 0 };
+  /** Camera motion: the chase camera's smoothed offset, this frame's dt, and its clock. */
+  private readonly camOffset = new Vector3();
+  private camDt = 0;
+  private camTime = 0;
+  private readonly rawAccel = new Vector3();
+  private readonly forward = new Vector3();
 
   constructor(
     private readonly camera: PerspectiveCamera,
@@ -226,6 +252,8 @@ export class SkiControls {
     this.tucked = false;
     this.prevVelocity.copy(this.state.velocity);
     this.accel.set(0, 0, 0);
+    Object.assign(this.motion, initialMotion());
+    this.camOffset.set(0, 0, 0);
     this.updateCamera();
   }
 
@@ -473,6 +501,13 @@ export class SkiControls {
     // Sideways slide relative to the skis (m/s, > 0 = sliding toward the skis' right).
     const sideslip = v.x * Math.cos(this.skiYaw) - v.z * Math.sin(this.skiYaw);
 
+    // Load through the skis in g along the slope normal: 1 on a steady slope, more in a
+    // compression or on landing, less over a crest. The legs flex with it (`ski-motion`).
+    let load = 1;
+    if (dt > 0 && !this.state.airborne) {
+      this.rawAccel.copy(v).sub(this.prevVelocity).divideScalar(dt);
+      load = (this.rawAccel.dot(this.normal) + SKI.gravity * this.normal.y) / SKI.gravity;
+    }
     // Balance: the body lines up with the force the snow pushes back with, which is
     // gravity plus the acceleration. Standing on a side slope you stay vertical (so you
     // tilt uphill relative to the snow); carving you lean into the turn; in a hockey
@@ -544,10 +579,69 @@ export class SkiControls {
       },
       dt,
     );
+    // Secondary motion: the legs absorb, poles plant at the edge change (and swing with a
+    // skating stride), the chest counter-rotates toward the fall line, and springs settle.
+    const activity: Activity = this.crashed
+      ? 'crash'
+      : board
+        ? 'board'
+        : this.climbing
+          ? 'climb'
+          : skate
+            ? 'skate'
+            : pole
+              ? 'pole'
+              : plough
+                ? 'plough'
+                : tuck
+                  ? 'tuck'
+                  : 'ski';
+    const n = this.normal;
+    this.forward.set(-Math.sin(this.skiYaw), 0, -Math.cos(this.skiYaw));
+    const moved = updateMotion(
+      this.motion,
+      {
+        activity,
+        speed,
+        airborne: this.state.airborne,
+        load,
+        landingImpact: this.landingImpact,
+        edge: balanceEdge,
+        skatePhase: this.stance.skatePhase,
+        // Downhill is along the slope normal's horizontal part.
+        fallLine: Math.atan2(-n.x, -n.z) - this.skiYaw,
+        steepness: Math.hypot(n.x, n.z),
+        lean: this.stance.lean,
+        twist: this.stance.twist,
+        accelForward: this.accel.dot(this.forward),
+      },
+      dt,
+    );
     // Every push on a board is a foot on the snow.
     this.footstep = events.step && (board || this.climbing || speed < WALK_MAX);
-    this.polePlant = events.plant;
+    // Double-poling, and a carving plant's tip into the snow (skating strides are steps).
+    this.polePlant = events.plant || (moved.plant && activity === 'ski');
+    this.camDt = dt;
     this.updateCamera();
+    this.camDt = 0;
+  }
+
+  /**
+   * The stance the model shows, which is also what others see: the controller's, with the
+   * secondary motion folded in (absorption into the crouch, the chest's sway into the lean
+   * fore and aft, the poles' swing, plants and counter-rotation). A board shows its own.
+   */
+  private shownStance(): Stance {
+    const s = this.stance;
+    if (this.discipline === 'snowboard') return s;
+    const m = this.motion;
+    const shown = Object.assign(this.shown, s);
+    shown.crouch = Math.max(0, Math.min(1, s.crouch + m.absorb));
+    shown.foreAft = Math.max(-1, Math.min(1, s.foreAft + m.pitch));
+    shown.poleSweep = s.poleSweep + m.swing;
+    shown.plant = m.plant;
+    shown.counter = m.counter;
+    return shown;
   }
 
   private updateCamera(): void {
@@ -589,12 +683,38 @@ export class SkiControls {
         p.y + 1.2 + chase * Math.sin(elevation),
         p.z + Math.cos(this.look.yaw) * back,
       );
+      const motion = cameraSettings.cameraMotion;
+      if (motion > 0) {
+        // The camera is pushed against the skier's acceleration and eases back, so it drops
+        // back as you speed up, swings wide in a turn and closes in as you brake; it rolls a
+        // little into the lean, and shakes faintly at speed.
+        const M = CAMERA_MOTION;
+        const dt = this.camDt;
+        const target = this.accel
+          .clone()
+          .multiplyScalar(-M.accelLag * motion)
+          .clampLength(0, M.maxLag * motion);
+        if (dt > 0) this.camOffset.lerp(target, 1 - Math.exp(-M.follow * dt));
+        this.camTime += dt;
+        cam.add(this.camOffset);
+        const speed = this.state.velocity.length();
+        const t = this.camTime;
+        const shake =
+          M.shake *
+          motion *
+          Math.max(0, Math.min(1, (speed - M.shakeFrom) / (M.shakeFull - M.shakeFrom)));
+        cam.x += shake * Math.sin(t * 71);
+        cam.y += shake * Math.sin(t * 89 + 1);
+      } else {
+        this.camOffset.set(0, 0, 0);
+      }
       cam.y = Math.max(cam.y, this.terrain.height(cam.x, cam.z) + 1);
       // Watch the centre of mass, so a flip spins in place in the middle of the view.
       this.camera.lookAt(this.com);
+      if (motion > 0) this.camera.rotateZ(this.stance.lean * CAMERA_MOTION.roll * motion);
     }
 
-    this.model.apply(this.stance, this.bodyUp);
+    this.model.apply(this.shownStance(), this.bodyUp);
   }
 
   /** How far into lying in the snow a crash is: 0 skiing, 1 sprawled. */

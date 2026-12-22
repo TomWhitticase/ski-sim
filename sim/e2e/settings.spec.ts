@@ -28,6 +28,13 @@ test('O opens settings: field of view and camera options apply live and persist'
   await expect(
     modal.locator('.setup-field').filter({ has: page.locator('input[name="speedFov"]') }),
   ).toContainText('Off');
+  // Camera motion (lag, roll and shake skiing in third person) starts off.
+  const motion = modal
+    .locator('.setup-field')
+    .filter({ has: page.locator('input[name="cameraMotion"]') });
+  await expect(motion).toContainText('Off');
+  await modal.locator('input[name="cameraMotion"]').fill('0.6');
+  await expect(motion).toContainText('60%');
   await modal.locator('[data-invert="true"]').click();
   await page.screenshot({ path: 'test-results/views/settings-modal.png' });
   await page.keyboard.press('Escape');
@@ -44,7 +51,13 @@ test('O opens settings: field of view and camera options apply live and persist'
   expect(await fov(page)).toBeCloseTo(95, 0);
   await page.keyboard.press('KeyO');
   await expect(modal.locator('[data-invert="true"]')).toHaveAttribute('aria-checked', 'true');
+  await expect(
+    modal.locator('.setup-field').filter({ has: page.locator('input[name="cameraMotion"]') }),
+  ).toContainText('60%');
   await modal.locator('.setup-reset').click();
+  await expect(
+    modal.locator('.setup-field').filter({ has: page.locator('input[name="cameraMotion"]') }),
+  ).toContainText('Off');
   await expect.poll(() => fov(page)).toBeCloseTo(85, 0);
   await expect(modal.locator('[data-invert="false"]')).toHaveAttribute('aria-checked', 'true');
   expect(errors).toEqual([]);

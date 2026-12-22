@@ -39,6 +39,12 @@ const SLIDERS: { key: NumericKey; label: string; hint: string; format: (v: numbe
     hint: 'How far behind the camera sits (V swaps view)',
     format: (v) => `×${v.toFixed(2)}`,
   },
+  {
+    key: 'cameraMotion',
+    label: 'Camera motion',
+    hint: 'Skiing in third person: the camera lags, leans into turns and shakes at speed',
+    format: (v) => (v === 0 ? 'Off' : `${Math.round(v * 100)}%`),
+  },
 ];
 
 /** Settings (O): camera and mouse preferences, applied live through `onChange`. */

@@ -38,12 +38,19 @@ export const SLOT = {
   // A passenger: the aircraft's owner (player number), its type and the seat, and the
   // position and rotation are the aircraft's (receivers seat them in their own copy).
   carrier: 43,
+  // The skier's secondary motion (`ski-motion.ts`): pole-plant phase left and right, and the
+  // chest's counter-rotation (rad).
+  motion: 49,
 } as const;
 const STANCE_SLOTS = 24;
-export const POSE_LENGTH = SLOT.carrier + 6;
+export const POSE_LENGTH = SLOT.motion + 3;
 
-/** `index` slots are whole numbers that never blend (the nearer sample's wins). */
-type Kind = 'linear' | 'angle' | 'unit' | 'index' | 'sqrt';
+/**
+ * `index` slots are whole numbers that never blend (the nearer sample's wins). `ramp` slots
+ * rise from 0 to 1 and drop back to 0: they blend while rising, and a drop is never blended
+ * (a plant ending would otherwise replay half of it backwards).
+ */
+type Kind = 'linear' | 'angle' | 'unit' | 'index' | 'sqrt' | 'ramp';
 interface SlotFormat {
   kind: Kind;
   /** int16 steps per unit ('sqrt': per square root of a unit). */
@@ -64,6 +71,7 @@ const sqrt: SlotFormat = { kind: 'sqrt', scale: 180 };
 FORMATS.push(sqrt, sqrt, sqrt, { kind: 'angle', scale: 10_000 });
 for (let i = 0; i < 3; i++) FORMATS.push({ kind: 'index', scale: 1 });
 for (let i = 0; i < 3; i++) FORMATS.push(linear(2000));
+FORMATS.push({ kind: 'ramp', scale: 30_000 }, { kind: 'ramp', scale: 30_000 }, linear(2000));
 
 export const Flag = {
   /** Skis and poles stowed (in a cabin, on a sled). */
@@ -196,6 +204,9 @@ export function stanceToSlots(stance: Stance, pose: Float32Array): number {
   pose[i++] = grip.x;
   pose[i++] = grip.y;
   pose[i] = grip.z;
+  pose[SLOT.motion] = stance.plant?.[0] ?? 0;
+  pose[SLOT.motion + 1] = stance.plant?.[1] ?? 0;
+  pose[SLOT.motion + 2] = stance.counter ?? 0;
   return (stance.sit ? Flag.HasSit : 0) | (stance.grip ? Flag.HasGrip : 0);
 }
 
@@ -233,6 +244,16 @@ export function slotsToStance(pose: Float32Array, flags: number, out: Stance): S
   } else {
     out.grip = undefined;
   }
+  const left = pose[SLOT.motion]!;
+  const right = pose[SLOT.motion + 1]!;
+  if (left > 0 || right > 0) {
+    out.plant ??= [0, 0];
+    out.plant[0] = left;
+    out.plant[1] = right;
+  } else {
+    out.plant = undefined;
+  }
+  out.counter = pose[SLOT.motion + 2]!;
   return out;
 }
 
@@ -244,7 +265,8 @@ export function blendPose(a: Float32Array, b: Float32Array, t: number, out: Floa
   for (let i = 0; i < POSE_LENGTH; i++) {
     const f = FORMATS[i]!;
     if (f.kind === 'angle') out[i] = a[i]! + wrapAngle(b[i]! - a[i]!) * t;
-    else if (f.kind === 'index') out[i] = t < 0.5 ? a[i]! : b[i]!;
+    else if (f.kind === 'index' || (f.kind === 'ramp' && b[i]! < a[i]!))
+      out[i] = t < 0.5 ? a[i]! : b[i]!;
     else out[i] = a[i]! + (b[i]! - a[i]!) * t;
   }
   // Quaternions q and -q are the same rotation: blend toward whichever is nearer.

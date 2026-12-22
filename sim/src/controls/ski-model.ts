@@ -203,6 +203,11 @@ export class SkierModel {
   private readonly fists: Mesh[] = [];
   /** Gloves on the boarder's bare hands (skiers wear theirs on the pole grips instead). */
   private readonly boardGloves: Group[] = [];
+  /** A skier's gloves on the pole grips, and on bare hands (no poles in them). */
+  private readonly poleGloves: Group[] = [];
+  private readonly handGloves: Group[] = [];
+  /** No poles at all (a paraglider pilot holds the brake toggles). */
+  private poleless = false;
   /** Whether the upper body (arms, so also the board gloves) is shown (false in first person). */
   private upperArmsVisible = true;
   private readonly controller = createDroneController();
@@ -372,6 +377,17 @@ export class SkierModel {
     put(this.chest, new Mesh(new BoxGeometry(0.014, 0.34, 0.012), jacketDark), 0, 0.27, -0.126);
     put(this.chest, new Mesh(new BoxGeometry(0.05, 0.022, 0.01), accent), 0.07, 0.37, -0.118);
     put(this.chest, new Mesh(new CylinderGeometry(0.075, 0.095, 0.09, 16), jacket), 0, 0.53, 0);
+    // A ball at each shoulder the upper arm runs into, so the sleeve's end never shows as a
+    // flat disc sticking out of the yoke when the arm swings forward or out.
+    for (const side of [-1, 1]) {
+      put(
+        this.chest,
+        new Mesh(new SphereGeometry(SHOULDER_BALL, 14, 10), jacket),
+        side * 0.2,
+        0.44,
+        0,
+      );
+    }
 
     // Head: helmet (peak, vents, ear pads), goggles with the strap in the jacket's colour,
     // and a neck gaiter up to the goggles.
@@ -399,6 +415,11 @@ export class SkierModel {
       this.figure.add(m);
       return m;
     };
+    // The pants' lower legs end in a bell over the top of the boot cuff (ski pants go over the
+    // boots), open at the hem, so the boot never cuts through the leg.
+    const hemPants = pants.clone();
+    hemPants.side = DoubleSide;
+    const shinGeometry = limbGeometry(SHIN_PROFILE);
     const joint = (r: number, material: MeshStandardNodeMaterial) => {
       const m = shade(new Mesh(new SphereGeometry(r, 12, 8), material));
       this.figure.add(m);
@@ -406,7 +427,8 @@ export class SkierModel {
     };
     for (let i = 0; i < 2; i++) {
       const sfx = i === 0 ? 'left' : 'right';
-      const shin = limb(0.074, 0.078, pants); // flares over the boot
+      const shin = shade(new Mesh(shinGeometry, hemPants)); // flares over the boot cuff
+      this.figure.add(shin);
       shin.name = `shin-${sfx}`;
       const thigh = limb(0.088, 0.074, pants);
       thigh.name = `thigh-${sfx}`;
@@ -425,7 +447,7 @@ export class SkierModel {
         upperArm,
         forearm,
         elbow,
-        cuff: limb(0.052, 0.052, jacketDark),
+        cuff: Object.assign(limb(0.052, 0.052, jacketDark), { name: `cuff-${sfx}` }),
       });
     }
     this.figure.name = 'body';
@@ -441,6 +463,12 @@ export class SkierModel {
       thumb: new CapsuleGeometry(0.013, 0.03, 4, 8),
       cuff: new CylinderGeometry(0.04, 0.034, 0.08, 12),
     };
+    // Skiers' gloves: the same mitt with a gauntlet that flares over the jacket's sleeve. It's
+    // aimed up the forearm each frame (`aimGauntlet`), so the glove and the arm always meet.
+    const skiGloveGeo: GloveGeometry = {
+      ...gloveGeo,
+      cuff: new CylinderGeometry(GAUNTLET.top, GAUNTLET.bottom, GAUNTLET.length, 14),
+    };
 
     // Poles hang from the hands (gloves on the grips); their pivot is the grip.
     for (let i = 0; i < 2; i++) {
@@ -452,10 +480,13 @@ export class SkierModel {
       const strap = put(pole, new Mesh(new TorusGeometry(0.04, 0.006, 4, 16, Math.PI), poleGrip));
       strap.position.set(0, 0.07, 0.03);
       strap.rotation.set(0, Math.PI / 2, -Math.PI / 2);
-      // Gloved fist round the grip: the glove's palm sits where the fist was (y = 0.03).
-      const fist = makeGlove(gloveGeo, glove, this.fists);
-      fist.position.set(0, 0.03, -0.006);
+      // Gloved fist round the grip: the glove's palm sits where the fist was (y = 0.03). Its
+      // fingers wrap the grip; it turns about the grip to face the elbow (see `apply`).
+      const fist = makeGlove(skiGloveGeo, glove, this.fists);
+      fist.position.copy(FIST);
+      fist.name = 'pole-glove';
       pole.add(fist);
+      this.poleGloves.push(fist);
       this.root.add(pole);
       this.poles.push(pole);
     }
@@ -467,6 +498,15 @@ export class SkierModel {
       g.name = 'board-glove';
       g.visible = false;
       this.boardGloves.push(g);
+      this.figure.add(g);
+    }
+    // A skier's hands without poles (holding the drone's controller, a sled's bars, a
+    // glider's brake toggles, or with the poles stowed in a cabin) wear these.
+    for (let i = 0; i < 2; i++) {
+      const g = makeGlove(skiGloveGeo, glove);
+      g.name = 'hand-glove';
+      g.visible = false;
+      this.handGloves.push(g);
       this.figure.add(g);
     }
   }
@@ -503,7 +543,10 @@ export class SkierModel {
    * shows, and `apply()` poses the rider sideways (see `applyBoard`).
    */
   setSnowboard(on: boolean, regular = this.boardRegular): void {
+    const changed = on !== this.snowboard;
     this.snowboard = on;
+    // What first person shows differs (a skier's forearms and gloves).
+    if (changed) this.setFirstPerson(this.firstPerson, this.firstPersonLegs);
     if (regular !== this.boardRegular) this.ridingRegular = regular;
     this.boardRegular = regular;
   }
@@ -551,7 +594,13 @@ export class SkierModel {
   setStowed(stowed: boolean): void {
     this.stowed = stowed;
     for (const p of this.skiParts) p.visible = !stowed;
-    for (const p of this.poles) p.visible = !stowed;
+    for (const p of this.poles) p.visible = !stowed && !this.poleless;
+  }
+
+  /** No poles (a paraglider pilot's hands are on the brake toggles): gloved bare hands. */
+  setPoleless(poleless: boolean): void {
+    this.poleless = poleless;
+    for (const p of this.poles) p.visible = !this.stowed && !poleless;
   }
 
   /**
@@ -567,7 +616,15 @@ export class SkierModel {
     const last = this.lastStance;
     if (on && last) {
       this.apply(
-        { ...last, crouch: Math.min(last.crouch, 0.15), foreAft: 0, twist: 0, armReach: 0 },
+        {
+          ...last,
+          crouch: Math.min(last.crouch, 0.15),
+          foreAft: 0,
+          twist: 0,
+          armReach: 0,
+          plant: undefined,
+          counter: 0,
+        },
         this.lastUp,
       );
     }
@@ -583,20 +640,29 @@ export class SkierModel {
   }
 
   /**
-   * In first person the camera sits in the head: hide the body, keep skis and poles.
+   * In first person the camera sits in the head: hide the body, keep skis and poles, and a
+   * skier's forearms and gloves (seen in the bottom corners looking down, holding the poles).
    * `legs` keeps your legs in view too (seated, where you'd see your knees).
    */
   setFirstPerson(firstPerson: boolean, legs = false): void {
-    this.figure.visible = !firstPerson || legs;
+    this.firstPerson = firstPerson;
+    this.firstPersonLegs = legs;
+    this.figure.visible = !firstPerson || legs || !this.snowboard;
     const upper = !firstPerson;
+    const showLegs = !firstPerson || legs;
     this.upperArmsVisible = upper;
     this.chest.visible = upper;
     for (const limb of this.limbs) {
-      for (const m of [limb.upperArm, limb.forearm, limb.elbow, limb.cuff]) m.visible = upper;
+      // The elbow ball rounds off the forearm where it leaves the view.
+      limb.upperArm.visible = upper;
+      for (const m of [limb.forearm, limb.cuff, limb.elbow]) m.visible = upper || !this.snowboard;
+      for (const m of [limb.thigh, limb.shin, limb.knee]) m.visible = showLegs;
     }
     for (const g of this.boardGloves) g.visible = upper && this.snowboard;
   }
 
+  private firstPerson = false;
+  private firstPersonLegs = false;
   private jacket!: MeshStandardNodeMaterial;
 
   /** Jacket colour (CSS colour; null = the default teal). Multiplayer: the player's colour. */
@@ -604,8 +670,19 @@ export class SkierModel {
     this.jacket.color.set(colour ?? JACKET);
   }
 
-  /** Hand and pole-tip heights above the snow (skier frame) after the last `apply`. */
-  readonly clearance = { hands: [0, 0], tips: [0, 0] };
+  /**
+   * After the last `apply`, in the skier frame (m): hand and pole-tip heights above the snow;
+   * how far each glove and elbow stays clear of the body (torso, hips, thighs; < 0 = inside);
+   * the gap between the knees; and the lowest the hips get above the snow.
+   */
+  readonly clearance = {
+    hands: [0, 0],
+    tips: [0, 0],
+    gloves: [0, 0],
+    elbows: [0, 0],
+    knees: 0,
+    hips: 0,
+  };
 
   /** `up`: the direction the body balances along, in the skier's (slope-aligned) frame. */
   apply(stance: Stance, up: Vector3 = Y_AXIS): void {
@@ -617,11 +694,17 @@ export class SkierModel {
     const boardSeated = this.snowboard && !!stance.sit && !this.stowed;
     const leadRig = this.ridingRegular ? this.skis.left : this.skis.right;
     this.board.visible = onBoard || boardSeated;
+    // Poles in the hands: skiing, standing or seated on a chair. Not in a cabin (stowed), not
+    // flying a glider (brake toggles), and on a board there are none.
+    const poles = !this.snowboard && !this.stowed && !this.poleless;
     for (const p of this.skiParts) p.visible = !this.snowboard && !this.stowed;
-    for (const p of this.poles) p.visible = !this.snowboard && !this.stowed;
+    for (const p of this.poles) p.visible = poles;
     // Board gloves show whenever the boarder has bare hands (riding or seated on a lift); skiers
     // wear theirs on the pole grips. `applyBoard` and the seated arm loop below pose them.
     for (const g of this.boardGloves) g.visible = this.snowboard && this.upperArmsVisible;
+    // A skier's hands with nothing in them, or holding the controller: gloves of their own.
+    const bareHands = !this.snowboard && (!poles || this.flyingDrone);
+    for (const g of this.handGloves) g.visible = bareHands;
     if (onBoard) {
       this.applyBoard(stance, up);
       return;
@@ -647,8 +730,14 @@ export class SkierModel {
     const ankles = [this.skis.left, this.skis.right].map((rig) =>
       new Vector3(0, ANKLE_HEIGHT, 0.03).applyMatrix4(rig.group.matrix),
     );
-    const c = stance.crouch;
     const sit = stance.sit?.amount ?? 0;
+    const drone = this.flyingDrone;
+    const held = drone || !!stance.grip;
+    // On the snow under your own power (not seated, holding something or in a cabin): an
+    // athletic stance (never on straight legs, hips over the boots, hands up and forward), the
+    // body angulated in a turn, the head kept level. Blends out as you sit down.
+    const skiing = held || this.stowed || this.snowboard ? 0 : 1 - sit;
+    const c = Math.max(stance.crouch, ATHLETIC_CROUCH * skiing);
     const feet = ankles[0]!.clone().add(ankles[1]!).multiplyScalar(0.5);
     // The body stands along `up` (its balance line, which needn't be the slope normal),
     // dropping and sitting back as you crouch. Leaning forward tips the balance line over
@@ -658,37 +747,82 @@ export class SkierModel {
     const align = new Quaternion()
       .setFromUnitVectors(Y_AXIS, up)
       .multiply(new Quaternion().setFromAxisAngle(X_AXIS, -0.12 * f));
+    // Angulation: rather than one straight post along the balance line, the legs incline
+    // further (hips and knees inside the turn) and the upper body stays nearer upright, bent
+    // sideways at the hips; the centre of mass stays on the balance line.
+    // The lean is the balance line's tilt from the vertical across the skis (> 0 left): standing
+    // across a side slope the balance line is already vertical, so there's none to angulate.
+    const balanceTilt = Math.atan2(-up.x, up.y) * skiing; // from the slope normal
+    this.root.getWorldQuaternion(scratchQ).invert();
+    const vertical = scratchV.set(0, 1, 0).applyQuaternion(scratchQ);
+    const tilt = (balanceTilt - Math.atan2(-vertical.x, vertical.y) * skiing) * skiing;
+    // The legs incline further (no more than ANG_HIP_MAX from the snow's normal in all).
+    let hipExtra = tilt * (ANG_HIPS - 1);
+    const legTilt = balanceTilt + hipExtra;
+    if (Math.abs(legTilt) > ANG_HIP_MAX) hipExtra = Math.sign(legTilt) * ANG_HIP_MAX - balanceTilt;
+    if (hipExtra * tilt < 0) hipExtra = 0;
+    const hipAlign = qa(Z_AXIS, hipExtra).multiply(align);
+    const chestAlign = qa(Z_AXIS, tilt * (ANG_CHEST - 1)).multiply(align);
+    // Counter-rotation (the chest facing down the fall line while the skis come round).
+    const counter = (stance.counter ?? 0) * skiing;
     const hipHeight = (THIGH + SHIN) * (0.95 - 0.36 * c - 0.08 * back);
-    const pelvis = new Vector3(0, hipHeight, 0.04 + 0.16 * c + 0.1 * back)
-      .applyQuaternion(align)
-      .add(feet);
+    // Hips over the boots on the snow; crouching sits them back a little.
+    const hipBack = (0.04 + 0.16 * c) * (1 - 0.6 * skiing) + 0.1 * back;
+    const pelvis = new Vector3(0, hipHeight, hipBack).applyQuaternion(hipAlign).add(feet);
     if (stance.sit) {
       // Hips on the seat (measured from the floor the boots stand on), sitting up straight.
       const { height, back: seatBack } = stance.sit;
       pelvis.lerp(new Vector3(0, height, seatBack), sit);
     }
+    this.clearance.hips = pelvis.y;
     // Seated: leaning back a touch. Flying the drone: a little over the controller.
     const bend =
-      (0.12 + 0.85 * c + 0.25 * f - 0.2 * back) * (1 - sit) -
-      0.06 * sit +
-      (this.flyingDrone ? 0.1 : 0);
-    this.head.rotation.x = this.flyingDrone ? -0.5 : 0; // watching the screen
+      (0.12 + 0.85 * c + 0.25 * f - 0.2 * back) * (1 - sit) - 0.06 * sit + (drone ? 0.1 : 0);
     this.chest.position.copy(pelvis);
     this.chest.quaternion
-      .copy(align)
-      .multiply(new Quaternion().setFromEuler(new Euler(-bend, stance.twist, 0, 'YXZ')));
+      .copy(chestAlign)
+      .multiply(new Quaternion().setFromEuler(new Euler(-bend, stance.twist + counter, 0, 'YXZ')));
     this.chest.updateMatrix();
+    if (drone) {
+      this.head.rotation.set(-0.5, 0, 0); // watching the screen
+    } else if (skiing > 0) {
+      // A quiet head: eyes toward level (rolled back against the body's roll in the world,
+      // within what a neck does), looking ahead rather than at the snow when bent forward, and
+      // turned back from the counter-rotated chest toward where the skis are going.
+      this.root.getWorldQuaternion(scratchQ);
+      const right = scratchV.set(1, 0, 0).applyQuaternion(this.chest.quaternion);
+      const roll = Math.asin(Math.max(-1, Math.min(1, right.applyQuaternion(scratchQ).y)));
+      const level = Math.max(-HEAD_ROLL_MAX, Math.min(HEAD_ROLL_MAX, -HEAD_LEVEL * roll));
+      this.head.rotation.set(
+        Math.min(0.55, 0.5 * Math.max(0, bend)) * skiing,
+        (-0.85 * counter + 0.15 * tilt) * skiing,
+        level * skiing,
+        'YXZ',
+      );
+    } else {
+      this.head.rotation.set(0, 0, 0);
+    }
 
-    const pelvisTurn = align
+    // Legs first (the hands keep clear of the thighs): hip to ankle, the knee bending forward,
+    // and angulating, driven toward the inside of the turn (the inside knee more).
+    const pelvisTurn = hipAlign
       .clone()
-      .multiply(new Quaternion().setFromEuler(new Euler(0, stance.twist * 0.35, 0)));
+      .multiply(
+        new Quaternion().setFromEuler(new Euler(0, stance.twist * 0.35 + counter * 0.3, 0)),
+      );
+    const hips: Vector3[] = [];
+    const knees: Vector3[] = [];
     this.limbs.forEach((limb, i) => {
       const side = i === 0 ? -1 : 1;
-      // Legs: hip to ankle with the knee bending forward.
       const hip = new Vector3(side * 0.095, -0.03, 0).applyQuaternion(pelvisTurn).add(pelvis);
-      const knee = solveJoint(hip, ankles[i]!, THIGH, SHIN, KNEE_HINT);
+      const inside = Math.sign(tilt) === -side ? 1 : 0.5;
+      const hint = new Vector3(-ANG_KNEES * inside * Math.sin(tilt), 0.2, -1);
+      const knee = solveJoint(hip, ankles[i]!, THIGH, SHIN, hint);
       stretch(limb.thigh, hip, knee);
-      stretch(limb.shin, knee, ankles[i]!);
+      // The pants end in a bell over the top of the boot cuff.
+      const ankle = ankles[i]!;
+      const hem = scratchV.copy(knee).sub(ankle).normalize().multiplyScalar(HEM).add(ankle);
+      stretch(limb.shin, knee, hem);
       // The cuff follows the shin's forward / back lean in the ski's frame (it's stiff
       // sideways, so it only hinges fore and aft), within the boot's range of flex.
       const rig = i === 0 ? this.skis.left : this.skis.right;
@@ -700,36 +834,98 @@ export class SkierModel {
       // Set all three so no twist survives from the board path's quaternion (y/z stay 0 here).
       rig.cuff.rotation.set(-Math.min(Math.max(lean - CUFF_LEAN, -0.25), 0.55), 0, 0);
       limb.knee.position.copy(knee);
+      hips.push(hip);
+      knees.push(knee);
+    });
+    this.clearance.knees = knees[0]!.distanceTo(knees[1]!);
 
-      // Arms: shoulder to hand, elbows out and back. Hands come in front in a tuck.
+    // What the hands and elbows keep clear of: the torso and hips (in the chest's frame) and
+    // the thighs.
+    const toChest = inverse.copy(this.chest.matrix).invert();
+    const keepOut = (p: Vector3, r: number): number => {
+      let gap = Infinity;
+      for (let pass = 0; pass < 2; pass++) {
+        gap = Infinity;
+        // Torso: a capsule, wider than deep (its scale), so measure in its own squashed frame.
+        const local = p.clone().applyMatrix4(toChest);
+        local.x /= 1.25;
+        local.z /= 0.82;
+        gap = Math.min(gap, pushOut(local, TORSO_A, TORSO_B, BODY_R.torso + r));
+        gap = Math.min(gap, pushOut(local, HIPS_C, HIPS_C, BODY_R.hips + r));
+        local.x *= 1.25;
+        local.z *= 0.82;
+        p.copy(local.applyMatrix4(this.chest.matrix));
+        for (let k = 0; k < 2; k++)
+          gap = Math.min(gap, pushOut(p, hips[k]!, knees[k]!, BODY_R.thigh + r));
+      }
+      return gap;
+    };
+
+    // Arms: shoulder to hand, elbows down and a little out.
+    this.limbs.forEach((limb, i) => {
+      const side = i === 0 ? -1 : 1;
       const shoulder = new Vector3(side * 0.2, 0.44, 0).applyMatrix4(this.chest.matrix);
       // armReach swings the hands forward and up (planting) or back past the hips (push).
       const r = stance.armReach;
-      const handLocal = new Vector3(
+      // On the snow the hands are in the ready position, up and forward of the hips ("holding
+      // a tray"); otherwise they hang by the hips. Seated: hands on the thighs.
+      const ready = new Vector3(
+        side * (0.31 - 0.13 * c),
+        0.2 + 0.1 * c + 0.22 * Math.max(r, 0),
+        -0.4 - 0.08 * c - 0.3 * r,
+      );
+      const relaxed = new Vector3(
         side * (0.3 - 0.16 * c),
         0.08 + 0.18 * c + 0.22 * Math.max(r, 0),
         -0.3 - 0.12 * c - 0.3 * r,
-      ).lerp(new Vector3(side * 0.17, 0.06, -0.3), sit); // seated: hands on the thighs
-      const drone = this.flyingDrone;
-      const hand = drone
-        ? this.controller.grips[i]!.clone().applyMatrix4(this.chest.matrix)
-        : stance.grip
-          ? new Vector3(side * stance.grip.x, stance.grip.y, stance.grip.z)
-          : handLocal.applyMatrix4(this.chest.matrix);
+      );
+      // Tucked, the chest is folded over the knees, so "forward" in its frame is down: the
+      // hands go out ahead along it instead, in front of the knees under the chin.
+      const tuck = smoothstep(0.6, 1, c) * skiing;
+      ready.y += 0.2 * tuck;
+      ready.z += 0.16 * tuck;
+      ready.x -= side * 0.04 * tuck;
+      const handLocal = relaxed.lerp(ready, skiing).lerp(new Vector3(side * 0.17, 0.06, -0.3), sit); // seated: hands on the thighs
+      // A pole plant: the hand reaches forward and out a little while the wrist flicks the tip
+      // forward to the snow, then the body rides past the pole and the hand goes back.
+      const plant = held ? 0 : (stance.plant?.[i] ?? 0) * (1 - sit);
+      const reach =
+        plant > 0 ? (plant < 0.4 ? smoothstep(0, 0.4, plant) : 1 - smoothstep(0.4, 1, plant)) : 0;
+      const past = plant > 0 ? Math.sin(Math.PI * Math.max(0, (plant - 0.4) / 0.6)) : 0;
+      handLocal.x += side * 0.08 * reach;
+      handLocal.y -= 0.02 * reach + 0.05 * past;
+      handLocal.z += -0.2 * reach + 0.22 * past;
+      let hand: Vector3;
+      if (drone) hand = this.controller.grips[i]!.clone().applyMatrix4(this.chest.matrix);
+      else if (stance.grip) {
+        // Holding bars or toggles; `lean` pulls the hand on the inside of a turn down.
+        const pull = Math.max(0, -side * stance.lean) * GRIP_PULL;
+        hand = new Vector3(side * stance.grip.x, stance.grip.y - pull, stance.grip.z);
+      } else hand = handLocal.applyMatrix4(this.chest.matrix);
       // Leaning into a carve, the inside hand would go into the snow: like a real skier,
       // bring it up and forward over the snow, and never let a hand below HAND_CLEARANCE.
-      const held = drone || !!stance.grip;
       const inside = held ? 0 : smoothstep(0.12, 0.5, side * up.x) * (1 - sit);
       if (!held) {
-        hand.y += 0.22 * inside;
-        hand.z -= 0.18 * inside;
+        hand.y += 0.12 * inside;
+        hand.z -= 0.1 * inside;
+        // Never into the jacket, the hips or a thigh.
+        if (!this.snowboard) keepOut(hand, BODY_R.glove);
         hand.y = Math.max(hand.y, HAND_CLEARANCE * (1 - sit));
       }
-      const elbow = solveJoint(shoulder, hand, UPPER_ARM, FOREARM, new Vector3(side, -0.3, 0.6));
+      const elbowHint = new Vector3(side * 0.7, -1, 0.25)
+        .applyQuaternion(this.chest.quaternion)
+        .lerp(
+          stance.grip ? new Vector3(side * 0.5, -0.6, -0.6) : new Vector3(side, -0.3, 0.6),
+          1 - skiing,
+        );
+      const elbow = solveJoint(shoulder, hand, UPPER_ARM, FOREARM, elbowHint);
+      // An elbow tucked in front of the chest would pass through it: out to the side.
+      if (!drone && !this.snowboard) {
+        keepOut(elbow, BODY_R.elbow);
+        this.clearance.elbows[i] = keepOut(elbow.clone(), BODY_R.elbow);
+      } else this.clearance.elbows[i] = 1;
+      this.clearance.gloves[i] = held ? 1 : keepOut(hand.clone(), BODY_R.glove);
       stretch(limb.upperArm, shoulder, elbow);
-      const wrist = elbow.clone().lerp(hand, 0.85);
-      stretch(limb.forearm, elbow, wrist);
-      stretch(limb.cuff, wrist, hand);
       limb.elbow.position.copy(elbow);
 
       // A boarder has bare hands here (seated on a lift): sit a glove on each hand. Skiers wear
@@ -748,22 +944,56 @@ export class SkierModel {
         pole.rotation.set(0, 0, side * 0.06);
         this.clearance.hands[i] = hand.y;
         this.clearance.tips[i] = -0.08;
+      } else {
+        pole.position.copy(hand);
+        // The inside pole swings out to the side; then either pole is swept back until its
+        // tip clears the snow (it trails, lightly off it, rather than spearing in).
+        const roll = side * (0.12 + 0.35 * inside) + stance.lean * 0.6;
+        let sweep = stance.poleSweep;
+        // Tip forward to the snow, then dragged back past the boots as you ride by it.
+        if (plant > 0) sweep += (-0.6 - sweep) * reach + 0.5 * past;
+        const planted = plant > 0.3 && plant < 0.65;
+        const tip = new Vector3();
+        for (let k = 0; k < 30; k++) {
+          pole.rotation.set(-sweep, 0, roll);
+          tip.set(0, -POLE_TIP, 0).applyEuler(pole.rotation).add(hand);
+          if (tip.y >= (planted ? 0 : TIP_CLEARANCE) || stance.grip) break;
+          sweep += 0.05;
+        }
+        this.clearance.hands[i] = hand.y;
+        this.clearance.tips[i] = tip.y;
+      }
+
+      if (this.snowboard) {
+        // A boarder's arm (seated on a lift): the sleeve down to the board glove.
+        const wrist = elbow.clone().lerp(hand, 0.85);
+        stretch(limb.forearm, elbow, wrist);
+        stretch(limb.cuff, wrist, hand);
         return;
       }
-      pole.position.copy(hand);
-      // The inside pole swings out to the side; then either pole is swept back until its
-      // tip clears the snow (it trails, lightly off it, rather than spearing in).
-      const roll = side * (0.12 + 0.35 * inside) + stance.lean * 0.6;
-      let sweep = stance.poleSweep;
-      const tip = new Vector3();
-      for (let k = 0; k < 30; k++) {
-        pole.rotation.set(-sweep, 0, roll);
-        tip.set(0, -POLE_TIP, 0).applyEuler(pole.rotation).add(hand);
-        if (tip.y >= TIP_CLEARANCE || stance.grip) break;
-        sweep += 0.05;
+      // The glove: on the pole's grip (turned about it to face the elbow), or on the bare hand
+      // along the forearm; its gauntlet aimed up the forearm, and the sleeve tucked into it.
+      const toElbow = elbow.clone().sub(hand).normalize();
+      let palm: Vector3;
+      if (poles && !drone) {
+        const fist = this.poleGloves[i]!;
+        pole.updateMatrix();
+        const q = scratchQ.copy(pole.quaternion).invert();
+        const d = toElbow.clone().applyQuaternion(q); // in the pole's frame
+        fist.rotation.set(0, Math.atan2(d.x, d.z), 0);
+        aimGauntlet(fist, d.applyAxisAngle(Y_AXIS, -fist.rotation.y));
+        palm = FIST.clone().applyMatrix4(pole.matrix);
+      } else {
+        const g = this.handGloves[i]!;
+        palm = hand.clone().addScaledVector(toElbow, -0.03);
+        g.position.copy(palm);
+        g.quaternion.setFromUnitVectors(Y_AXIS, toElbow);
+        aimGauntlet(g, Y_AXIS);
       }
-      this.clearance.hands[i] = hand.y;
-      this.clearance.tips[i] = tip.y;
+      const wrist = palm.addScaledVector(toElbow, GAUNTLET.sleeve);
+      const cuffStart = wrist.clone().addScaledVector(toElbow, GAUNTLET.band);
+      stretch(limb.forearm, elbow, cuffStart);
+      stretch(limb.cuff, cuffStart, wrist);
     });
     if (boardSeated) this.hangBoard(leadRig, stance.sit?.amount ?? 1);
   }
@@ -1105,6 +1335,29 @@ function makeGlove(geo: GloveGeometry, glove: MeshStandardNodeMaterial, into?: M
   return group;
 }
 
+/**
+ * The pants' lower leg, as (fraction from the knee to the hem, radius m): lathed once at unit
+ * length and stretched from the knee to the hem each frame. It narrows down the shin, then
+ * bells out over the top of the boot cuff (whose top is ~17 × 11 cm), open at the hem.
+ */
+const SHIN_PROFILE: [number, number][] = [
+  [0, 0.074],
+  [0.45, 0.07],
+  [0.72, 0.075],
+  [0.88, 0.088],
+  [1, 0.099],
+];
+/** The pants' hem: this far up the shin from the ankle (m), over the top of the boot cuff. */
+const HEM = 0.115;
+
+/** A limb of unit length along +y (centred), from a (t, radius) profile, open ended. */
+function limbGeometry(profile: [number, number][]): BufferGeometry {
+  return new LatheGeometry(
+    profile.map(([t, r]) => new Vector2(r, t - 0.5)),
+    14,
+  );
+}
+
 /** Boot sole above the base of the ski. */
 const BOOT_SOLE = UNDERFOOT + 0.026;
 /** The default jacket: deep teal. */
@@ -1124,11 +1377,78 @@ const BOARD_CUFF_FLEX = 1.1;
 const ORIGIN = new Vector3();
 const inverse = new Matrix4();
 const scratchQ = new Quaternion();
+const scratchV = new Vector3();
+const closest = new Vector3();
+
+/**
+ * Keep `p` at least `r` from the segment a–b (a capsule's axis), pushing it straight out.
+ * Returns how far clear it was before (< 0 = it was inside).
+ */
+function pushOut(p: Vector3, a: Vector3, b: Vector3, r: number): number {
+  const ab = scratchV.copy(b).sub(a);
+  const len2 = ab.lengthSq();
+  const t = len2 > 0 ? Math.min(1, Math.max(0, closest.copy(p).sub(a).dot(ab) / len2)) : 0;
+  closest.copy(a).addScaledVector(ab, t);
+  const d = p.clone().sub(closest);
+  const dist = d.length();
+  if (dist < r) {
+    if (dist < 1e-6) d.set(0, 0, -1);
+    else d.divideScalar(dist);
+    p.copy(closest).addScaledVector(d, r);
+  }
+  return dist - r;
+}
+
+/** Point a glove's gauntlet (its last part) along `dir`, a unit vector in the glove's frame. */
+function aimGauntlet(glove: Group, dir: Vector3): void {
+  const gauntlet = glove.children[glove.children.length - 1]!;
+  gauntlet.position.copy(dir).multiplyScalar(GAUNTLET.centre);
+  gauntlet.quaternion.setFromUnitVectors(Y_AXIS, dir);
+}
 const THIGH = 0.43;
 const SHIN = 0.42;
 const UPPER_ARM = 0.3;
 const FOREARM = 0.28;
-const KNEE_HINT = new Vector3(0, 0.2, -1);
+/** Least crouch on the snow: ankles, knees and hips always a little flexed (athletic stance). */
+const ATHLETIC_CROUCH = 0.22;
+/**
+ * Angulation: the hips lean this many times the balance line's lean across the skis (the legs
+ * incline more, knees and hips inside the turn), up to `ANG_HIP_MAX` off the slope; the chest
+ * only this share of it (it stays nearer upright, bent sideways at the hips).
+ */
+const ANG_HIPS = 1.3;
+const ANG_HIP_MAX = 1.08;
+const ANG_CHEST = 0.45;
+/** How hard the inside knee drives toward the inside of the turn (the outside one half that). */
+const ANG_KNEES = 0.7;
+/** How far the head rolls back toward level against the body's roll (share, and at most). */
+const HEAD_LEVEL = 0.8;
+const HEAD_ROLL_MAX = 0.45;
+/** Shoulder balls (m); the upper arm (0.062) runs into them. */
+const SHOULDER_BALL = 0.064;
+/** Where the fist sits on the pole grip (pole frame). */
+const FIST = new Vector3(0, 0.03, -0.006);
+/**
+ * The gauntlet of a skier's glove: radius at the sleeve end and at the wrist, length (m); its
+ * centre this far from the palm's centre up the forearm, and the sleeve tucked into it.
+ */
+const GAUNTLET = {
+  top: 0.058,
+  bottom: 0.04,
+  length: 0.085,
+  centre: 0.07,
+  sleeve: 0.09,
+  /** The sleeve's dark cuff band beyond the gauntlet. */
+  band: 0.04,
+};
+/** A hand on a grip pulled down on the inside of a turn, per unit of `Stance.lean` (m). */
+const GRIP_PULL = 0.35;
+/** The torso capsule's axis and the hips' centre, in the chest's frame squashed round (see `keepOut`). */
+const TORSO_A = new Vector3(0, 0.14, 0);
+const TORSO_B = new Vector3(0, 0.42, 0);
+const HIPS_C = new Vector3(0, 0.02, 0.012);
+/** How far each of a skier's body parts reaches round its centreline (m), for the hands. */
+const BODY_R = { torso: 0.15, hips: 0.15, thigh: 0.09, glove: 0.045, elbow: 0.058 };
 const Y_AXIS = new Vector3(0, 1, 0);
 const X_AXIS = new Vector3(1, 0, 0);
 const Z_AXIS = new Vector3(0, 0, 1);

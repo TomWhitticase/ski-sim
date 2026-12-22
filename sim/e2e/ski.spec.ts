@@ -91,9 +91,14 @@ test('looking down in first person shows your skis', async ({ page }) => {
       }
       return true;
     };
-    return { skis: seen('ski-left') && seen('ski-right'), body: seen('body') };
+    // The body is hidden but for the forearms and gloves holding the poles.
+    return {
+      skis: seen('ski-left') && seen('ski-right'),
+      body: seen('chest'),
+      forearms: seen('forearm-left') && seen('forearm-right'),
+    };
   });
-  expect(visible).toEqual({ skis: true, body: false });
+  expect(visible).toEqual({ skis: true, body: false, forearms: true });
   await page.screenshot({ path: 'test-results/views/ski-look-down.png' });
   await page.keyboard.up('Shift');
 });
@@ -241,7 +246,8 @@ test('above skating speed, W double-poles instead of skating', async ({ page }) 
       armReach.push(
         await page.evaluate(() => {
           const scene = (window.__sim as unknown as { scene: import('three').Scene }).scene;
-          return scene.getObjectByName('chest')!.position.z; // moves with the poling crunch
+          // The hips drop with the poling crunch (they stay over the boots, so not back).
+          return scene.getObjectByName('chest')!.position.y;
         }),
       );
     }
@@ -252,4 +258,41 @@ test('above skating speed, W double-poles instead of skating', async ({ page }) 
   expect(speed).toBeGreaterThan(18); // poled past skating speed (~16 km/h)
   expect(speed).toBeLessThan(34); // capped at a realistic double-pole speed
   expect(Math.max(...armReach) - Math.min(...armReach)).toBeGreaterThan(0.03); // rhythmic crunch
+});
+
+test('camera motion: off, the chase camera stays level; on, it rolls into a carve', async ({
+  page,
+}) => {
+  const roll = () =>
+    page.evaluate(() => {
+      const cam = (window.__sim as unknown as { camera: import('three').Camera }).camera;
+      // How far the camera's right axis tips out of level (degrees).
+      const e = cam.matrixWorld.elements;
+      return (Math.asin(Math.max(-1, Math.min(1, e[1]!))) * 180) / Math.PI;
+    });
+  const carve = async () => {
+    // Skiing in third person (both are remembered across the reload below).
+    if ((await hudText(page, '[data-mode]')) !== 'SKI') await page.keyboard.press('KeyF');
+    if (await page.evaluate(() => localStorage.getItem('ski-sim.view') !== 'chase'))
+      await page.keyboard.press('KeyV');
+    await page.waitForTimeout(2500); // pick up speed down the fall line
+    await page.keyboard.down('KeyA');
+    let most = 0;
+    for (let i = 0; i < 12; i++) {
+      await page.waitForTimeout(100);
+      most = Math.max(most, Math.abs(await roll()));
+    }
+    await page.keyboard.up('KeyA');
+    return most;
+  };
+  await start(page, SLOPE);
+  expect(await carve()).toBeLessThan(0.5);
+
+  await page.evaluate(() =>
+    localStorage.setItem('ski-sim.camera', JSON.stringify({ cameraMotion: 1 })),
+  );
+  await start(page, SLOPE);
+  const rolled = await carve();
+  await page.screenshot({ path: 'test-results/views/ski-camera-motion.png' });
+  expect(rolled).toBeGreaterThan(1);
 });

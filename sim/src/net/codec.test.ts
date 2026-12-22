@@ -143,6 +143,33 @@ describe('state codec', () => {
     expect(out[1]!.state.pose[0]).toBe(-42);
   });
 
+  it('sends pole plants and counter-rotation, and never blends a plant backwards', () => {
+    const s = createState();
+    const stance = { ...initialStance(), plant: [0.42, 0] as [number, number], counter: -0.31 };
+    s.flags = stanceToSlots(stance, s.pose);
+    const back = slotsToStance(decodeState(encodeState(s))!.pose, s.flags, initialStance());
+    expect(back.plant![0]).toBeCloseTo(0.42, 3);
+    expect(back.plant![1]).toBe(0);
+    expect(back.counter).toBeCloseTo(-0.31, 3);
+    // No plant: none on the other side either.
+    const none = slotsToStance(createState().pose, 0, back);
+    expect(none.plant).toBeUndefined();
+    expect(none.counter).toBe(0);
+    // A rising plant blends; one ending (back to 0) jumps, it never replays half of it.
+    const a = new Float32Array(POSE_LENGTH);
+    const b = new Float32Array(POSE_LENGTH);
+    const out = new Float32Array(POSE_LENGTH);
+    a[SLOT.motion] = 0.2;
+    b[SLOT.motion] = 0.4;
+    a[SLOT.motion + 1] = 0.97;
+    b[SLOT.motion + 1] = 0;
+    blendPose(a, b, 0.3, out);
+    expect(out[SLOT.motion]).toBeCloseTo(0.26, 5);
+    expect(out[SLOT.motion + 1]).toBeCloseTo(0.97, 5);
+    blendPose(a, b, 0.7, out);
+    expect(out[SLOT.motion + 1]).toBe(0);
+  });
+
   it('blends angles the short way and keeps the quaternion unit length', () => {
     const a = new Float32Array(POSE_LENGTH);
     const b = new Float32Array(POSE_LENGTH);

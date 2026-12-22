@@ -45,10 +45,23 @@ export interface Stance {
    */
   sit?: { amount: number; height: number; back: number };
   /**
-   * Hands holding something fixed (a snowmobile's handlebars): the right hand's grip,
-   * relative to the feet (the left hand mirrors it across x). Replaces the arm swing.
+   * Hands holding something fixed (a snowmobile's handlebars, a paraglider's brake toggles):
+   * the right hand's grip, relative to the feet (the left hand mirrors it across x). Replaces
+   * the arm swing. `lean` pulls the hand on its side down (a glider's inside toggle).
    */
   grip?: { x: number; y: number; z: number };
+  /**
+   * Pole-plant phase per side (left, right): 0 = none, rising to 1 over the plant (the hand
+   * reaches forward, the tip goes into the snow, then the body rides past it). Carving plants
+   * the new inside pole at each edge change; skating and climbing swing the arms with the
+   * stride (see `ski-motion.ts`).
+   */
+  plant?: [number, number];
+  /**
+   * Chest counter-rotation on top of `twist` (rad, > 0 = turned left of the skis): the upper
+   * body facing down the fall line while the skis come round. The head turns back from it.
+   */
+  counter?: number;
 }
 
 /** Moments in the animation that make a sound. */
