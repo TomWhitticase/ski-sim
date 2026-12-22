@@ -305,7 +305,10 @@ export function createEntries(d: ToggleDeps): Entry[] {
       label: 'Fullscreen',
       hint: 'Fill the screen',
       group: 'interface',
+      key: { code: 'KeyI', glyph: 'I' },
       icon: 'fullscreen',
+      synonyms: ['full screen', 'window', 'maximise', 'maximize'],
+      panel: true,
       tool: { id: 'fullscreen', label: 'Fullscreen' },
       unavailable: () => (d.fullscreenEnabled() ? null : 'Not available in this browser'),
       ...toggle(
