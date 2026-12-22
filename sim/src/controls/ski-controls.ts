@@ -29,6 +29,7 @@ import {
 } from './discipline';
 import { type BoardGeometry, boardFeet, boardGeometry } from './board-stance';
 import { initialStance, type Stance, updateStance } from './ski-stance';
+import { playerFlag } from './player-flags';
 import type { SnowContact } from '../fx/intensity';
 
 export const EYE_HEIGHT = 1.7;
@@ -61,6 +62,21 @@ const BALANCE_RATE = 6;
 const ZERO = new Vector3();
 const RIDING_STANCE = initialStance();
 const RIDING_FEET = { left: { ...RIDING_STANCE.left }, right: { ...RIDING_STANCE.right } };
+/** Prototypes for the player report (dev builds with ?player=...; see player-flags.ts). */
+const ABSORB = playerFlag('absorb');
+const PLANT = playerFlag('plant');
+const SPRING_CAM = playerFlag('cam');
+/** Leg absorption spring: stiffness (rad/s), damping ratio, crouch per g of extra load. */
+const ABSORB_W = 10;
+const ABSORB_ZETA = 0.65;
+const ABSORB_GAIN = 0.32;
+/** A pole plant lasts this long (s); it fires as the edges cross over between turns. */
+const PLANT_TIME = 0.55;
+/** Chase camera: how far it's pushed by the skier's acceleration (m per m/s²), at most. */
+const CAM_ACCEL_LAG = 0.09;
+const CAM_MAX_LAG = 1.2;
+/** How quickly that offset follows (1/s). */
+const CAM_FOLLOW = 4;
 
 export type SkiCamera = 'first-person' | 'chase';
 
@@ -139,6 +155,17 @@ export class SkiControls {
   landing: Landing | null = null;
   /** The last landing that came out of the air (for tests and the HUD). */
   lastLanding: Landing | null = null;
+  /** Prototype leg absorption: extra crouch (spring state). */
+  private absorb = 0;
+  private absorbRate = 0;
+  /** Prototype pole plants: time into each side's plant (s, < 0 = none); edge history. */
+  private readonly plantTime: [number, number] = [-1, -1];
+  private edgePeak = 0;
+  private edgeSign = 0;
+  /** Prototype spring camera: its smoothed offset from the usual spot, and this frame's dt. */
+  private readonly camOffset = new Vector3();
+  private camDt = 0;
+  private readonly rawAccel = new Vector3();
 
   constructor(
     private readonly camera: PerspectiveCamera,
@@ -442,6 +469,20 @@ export class SkiControls {
     // gravity plus the acceleration. Standing on a side slope you stay vertical (so you
     // tilt uphill relative to the snow); carving you lean into the turn; in a hockey
     // stop you lean back against the mountain. In the air there's nothing to push on.
+    if (ABSORB && dt > 0) {
+      // Load through the skis in g along the slope normal: 1 on a steady slope, more in a
+      // compression or on landing, less over a crest, 0 in the air. The legs flex with it.
+      this.rawAccel.copy(v).sub(this.prevVelocity).divideScalar(dt);
+      // In the air the legs hold the take-off tuck: only the snow loads them.
+      const load = this.state.airborne
+        ? 1
+        : (this.rawAccel.dot(this.normal) + SKI.gravity * this.normal.y) / SKI.gravity;
+      const target = Math.max(-0.12, Math.min(0.5, (load - 1) * ABSORB_GAIN));
+      const accel =
+        ABSORB_W * ABSORB_W * (target - this.absorb) - 2 * ABSORB_ZETA * ABSORB_W * this.absorbRate;
+      this.absorbRate += accel * dt;
+      this.absorb += this.absorbRate * dt;
+    }
     if (dt > 0) {
       const raw = this.state.airborne
         ? ZERO
@@ -509,10 +550,58 @@ export class SkiControls {
       },
       dt,
     );
+    // Touchdown: the legs give with the impact and spring back over ~0.4 s.
+    if (ABSORB && this.landingImpact > 0) this.absorbRate += this.landingImpact * 1.6;
+    if (PLANT) this.updatePlants(dt, balanceEdge, speed, skate || pole || plough || tuck || board);
     // Every push on a board is a foot on the snow.
     this.footstep = events.step && (board || this.climbing || speed < WALK_MAX);
     this.polePlant = events.plant;
+    this.camDt = dt;
     this.updateCamera();
+    this.camDt = 0;
+  }
+
+  /**
+   * Prototype pole plants: as the edges come off one turn (having been well into it), plant
+   * the pole on the side of the next turn.
+   */
+  private updatePlants(dt: number, edge: number, speed: number, busy: boolean): void {
+    for (let i = 0; i < 2; i++) {
+      if (this.plantTime[i]! >= 0) {
+        this.plantTime[i]! += dt;
+        if (this.plantTime[i]! > PLANT_TIME) this.plantTime[i] = -1;
+      }
+    }
+    if (busy || this.state.airborne || speed < 4) {
+      this.edgePeak = 0;
+      return;
+    }
+    // Planted as the old turn is released (the edge well past its peak), so the tip is in
+    // the snow as the skis cross over to the new edges.
+    if (Math.abs(edge) > 0.4) {
+      if (Math.sign(edge) !== this.edgeSign) this.edgePeak = 0;
+      this.edgeSign = Math.sign(edge);
+      this.edgePeak = Math.max(this.edgePeak, Math.abs(edge));
+    } else if (this.edgePeak > 0.5 && Math.abs(edge) < 0.5 * this.edgePeak) {
+      // The next turn goes the other way: left (index 0) if this one went right.
+      const side = this.edgeSign < 0 ? 0 : 1;
+      this.plantTime[side] = 0;
+      this.edgePeak = 0;
+    }
+  }
+
+  /** The stance the model shows: the controller's, plus the prototype layers. */
+  private shownStance(): Stance {
+    if (!ABSORB && !PLANT) return this.stance;
+    const crouch = ABSORB
+      ? Math.max(0, Math.min(1, this.stance.crouch + this.absorb))
+      : this.stance.crouch;
+    const phase = (t: number) => (t >= 0 ? Math.max(1e-3, t / PLANT_TIME) : 0);
+    return {
+      ...this.stance,
+      crouch,
+      plant: PLANT ? [phase(this.plantTime[0]), phase(this.plantTime[1])] : undefined,
+    };
   }
 
   private updateCamera(): void {
@@ -554,12 +643,30 @@ export class SkiControls {
         p.y + 1.2 + chase * Math.sin(elevation),
         p.z + Math.cos(this.look.yaw) * back,
       );
+      if (SPRING_CAM) {
+        // Prototype: the camera is pushed against the skier's acceleration and eases back,
+        // so it drops back as you speed up, swings wide in a turn and closes in as you
+        // brake; it rolls a little into the lean, and shakes faintly at speed.
+        const dt = this.camDt;
+        const target = this.accel
+          .clone()
+          .multiplyScalar(-CAM_ACCEL_LAG)
+          .clampLength(0, CAM_MAX_LAG);
+        if (dt > 0) this.camOffset.lerp(target, 1 - Math.exp(-CAM_FOLLOW * dt));
+        cam.add(this.camOffset);
+        const speed = this.state.velocity.length();
+        const t = performance.now() / 1000;
+        const shake = 0.012 * Math.max(0, Math.min(1, (speed - 12) / 20));
+        cam.x += shake * Math.sin(t * 71);
+        cam.y += shake * Math.sin(t * 89 + 1);
+      }
       cam.y = Math.max(cam.y, this.terrain.height(cam.x, cam.z) + 1);
       // Watch the centre of mass, so a flip spins in place in the middle of the view.
       this.camera.lookAt(this.com);
+      if (SPRING_CAM) this.camera.rotateZ(this.stance.lean * 0.12);
     }
 
-    this.model.apply(this.stance, this.bodyUp);
+    this.model.apply(this.shownStance(), this.bodyUp);
   }
 
   /** How far into lying in the snow a crash is: 0 skiing, 1 sprawled. */

@@ -49,6 +49,11 @@ export interface Stance {
    * relative to the feet (the left hand mirrors it across x). Replaces the arm swing.
    */
   grip?: { x: number; y: number; z: number };
+  /**
+   * Prototype (?player=plant): pole-plant phase per side (left, right), 0 = none, rising to 1
+   * over the plant (reach, tip to the snow, ride past it).
+   */
+  plant?: [number, number];
 }
 
 /** Moments in the animation that make a sound. */
