@@ -179,7 +179,37 @@ interface Label extends LabelSpec {
   shown: boolean;
 }
 
-const OCCLUSION_SAMPLES = 40;
+/**
+ * Sight-line steps: a fraction of the distance from the eye (so the hill right in front of
+ * you is sampled every few metres), within these bounds (m). Even steps along the whole
+ * line (40 of them) stepped 500 m at a time toward a peak 20 km off, straight over the
+ * slope you were facing, and showed every peak behind it.
+ */
+export const SIGHT_STEP = { ratio: 0.08, min: 2, max: 200 } as const;
+
+/**
+ * Whether the terrain rises above the straight line from `eye` to `target` (world x, y, z;
+ * y up), checked from the eye outward in steps growing with the distance (`SIGHT_STEP`).
+ */
+export function lineBlocked(
+  groundHeight: (x: number, z: number) => number,
+  eye: { x: number; y: number; z: number },
+  target: { x: number; y: number; z: number },
+): boolean {
+  const dx = target.x - eye.x;
+  const dy = target.y - eye.y;
+  const dz = target.z - eye.z;
+  const length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  if (length < 1) return false;
+  let d = SIGHT_STEP.min;
+  // Stop short of the anchor itself: it sits just above its own ground.
+  while (d < length - SIGHT_STEP.min) {
+    const t = d / length;
+    if (groundHeight(eye.x + dx * t, eye.z + dz * t) > eye.y + dy * t + 1) return true;
+    d += Math.min(SIGHT_STEP.max, Math.max(SIGHT_STEP.min, d * SIGHT_STEP.ratio));
+  }
+  return false;
+}
 /** Beyond this, labels use their `farTier` (m). */
 const NEAR_DISTANCE = 3000;
 /** Recheck terrain occlusion for a slice of labels each frame to spread the cost. */
@@ -362,13 +392,6 @@ export class Labels {
 
   /** True if terrain rises above the straight line from the eye to the anchor. */
   private isOccluded(eye: Vector3, target: Vector3): boolean {
-    for (let i = 1; i < OCCLUSION_SAMPLES; i++) {
-      const t = i / OCCLUSION_SAMPLES;
-      const x = eye.x + (target.x - eye.x) * t;
-      const y = eye.y + (target.y - eye.y) * t;
-      const z = eye.z + (target.z - eye.z) * t;
-      if (this.groundHeight(x, z) > y + 1) return true;
-    }
-    return false;
+    return lineBlocked(this.groundHeight, eye, target);
   }
 }

@@ -48,4 +48,19 @@ describe('Heightmap', () => {
   it('rejects data of the wrong size', () => {
     expect(() => new Heightmap(new Float32Array(4), 3, 3, 1, plane().extent)).toThrow();
   });
+
+  it('surface follows the drawn triangles, not the bilinear blend', () => {
+    // One cell (4 m) with only its north-west corner raised 4 m.
+    const data = new Float32Array([4, 0, 0, 0]);
+    const hm = new Heightmap(data, 2, 2, 4, { west: 0, east: 4, south: 0, north: 4 });
+    // Middle of the cell: bilinear gives a quarter of the raise; the split diagonal runs
+    // through it, so the drawn surface is the mean of its ends, 0.
+    expect(hm.sample(2, 2)).toBeCloseTo(1);
+    expect(hm.surface(2, 2)).toBeCloseTo(0);
+    // Corners agree.
+    expect(hm.surface(0, 4)).toBeCloseTo(4);
+    expect(hm.surface(4, 0)).toBeCloseTo(0);
+    // In the raised corner's triangle it's planar: a quarter of the way in along both edges.
+    expect(hm.surface(1, 3)).toBeCloseTo(2);
+  });
 });

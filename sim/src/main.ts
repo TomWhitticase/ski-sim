@@ -85,7 +85,7 @@ import { loadMonth } from './env/weather-calendar';
 import { weatherProvenance } from './env/weather-source';
 import { ObstacleIndex } from './features/obstacles';
 import { createBuildings } from './features/buildings';
-import { airfieldSolids, createAirfields, surfaceLift } from './features/airfields';
+import { airfieldSolids, createAirfields, SNOW_PAINT, surfaceLift } from './features/airfields';
 import { AircraftFx } from './fx/aircraft-fx';
 import { PassengerControls } from './controls/passenger-controls';
 import { canRefill, chooseSeat } from './net/fleet';
@@ -874,7 +874,14 @@ async function main(): Promise<void> {
   );
   const restaurants = features.restaurants ?? [];
   const airfields = features.airfields
-    ? createAirfields(features.airfields, (east, north) => groundHeight(east, -north))
+    ? createAirfields(
+        features.airfields,
+        (east, north) => groundHeight(east, -north),
+        // Paint on the snow follows the terrain as drawn (its triangles), not the bilinear
+        // ground, or it sinks into cells that bend.
+        (east, north) =>
+          near.contains(east, north) ? near.surface(east, north) : far.sample(east, north),
+      )
     : null;
   if (airfields) scene.add(airfields.root);
   const roads = features.roads
@@ -941,7 +948,8 @@ async function main(): Promise<void> {
     camera,
     {
       height: footHeight,
-      paved: (x, z) => tarmac(x, -z) > 0,
+      // Snow-pad paint (SNOW_PAINT.lift) is stood on but skied, not walked.
+      paved: (x, z) => tarmac(x, -z) > SNOW_PAINT.lift,
       normal: (x, z, out) => parks.normal(x, z, groundHeight, out),
       rail: (x, z) => parks.rail(x, z, groundHeight(x, z), railContact),
       // World z is -north.
