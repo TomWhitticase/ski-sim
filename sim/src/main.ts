@@ -908,6 +908,7 @@ async function main(): Promise<void> {
     maxZ: -farExtent.south - 500,
   };
   const fly = new FlyControls(camera, snowHeight, bounds);
+  scene.add(fly.drone.root);
   const ski = new SkiControls(
     camera,
     {
@@ -1452,6 +1453,7 @@ async function main(): Promise<void> {
     localStorage.getItem(VIEW_KEY) === 'first-person' ? 'first-person' : 'chase';
   const setView = (next: typeof view, announce = false) => {
     view = next;
+    fly.setView(view);
     ski.setView(view);
     glider.setView(view);
     sled.setView(view);
@@ -1507,6 +1509,7 @@ async function main(): Promise<void> {
       }
     }
     skydiver.setActive(mode === 'skydive');
+    fly.setActive(mode === 'fly');
     if (body === 'ski') ski.showFrozen();
     else if (body === 'glide') glider.showFrozen();
     else if (body === 'sled') sled.showFrozen();
@@ -1818,6 +1821,7 @@ async function main(): Promise<void> {
     passenger.sit(dt, parts);
   };
   hud.setMode(mode);
+  fly.setActive(mode === 'fly');
   hud.setFlyKeys(mode === 'fly' ? 'free' : null);
   document.body.classList.toggle('skiing', mode !== 'fly');
   applyRules = () => {

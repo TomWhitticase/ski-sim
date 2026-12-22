@@ -178,11 +178,10 @@ test('Quick settings follows the rules and the mode: what is off says why', asyn
   await expect(row(page, 'snowmobile').locator('small')).toContainText('The snowmobile is off');
   await expect(row(page, 'drone')).not.toHaveClass(/disabled/);
   await shot(page, 'desktop-rules');
-  // In the drone there's no first person: the switch is greyed and says so.
+  // The drone has first and third person too: the switch stays live.
   await row(page, 'drone').locator('button').click();
   await expect(page.locator('#hud [data-mode]')).toHaveText('DRONE');
   await page.keyboard.press('Tab');
-  await expect(row(page, 'view')).toHaveClass(/disabled/);
-  await expect(row(page, 'view').locator('small')).toHaveText('The drone has no first person');
+  await expect(row(page, 'view')).not.toHaveClass(/disabled/);
   await expect(row(page, 'drone')).toHaveClass(/active/);
 });

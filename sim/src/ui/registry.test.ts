@@ -170,7 +170,7 @@ describe('the registry', () => {
     const status = (id: string) => registry.status(registry.get(id)!);
     expect(status('view').enabled).toBe(true);
     game.mode = 'fly';
-    expect(status('view')).toEqual({ enabled: false, reason: 'The drone has no first person' });
+    expect(status('view').enabled).toBe(true); // the drone has first and third person
     expect(status('ski-here').enabled).toBe(true);
     game.mode = 'ride';
     expect(status('drone').reason).toBe('Not on a lift');
