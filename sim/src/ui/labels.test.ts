@@ -9,6 +9,7 @@ import {
   liftLabel,
   peakLabel,
   rangeText,
+  lineBlocked,
 } from './labels';
 
 const support = (east: number, top: number) => ({
@@ -181,5 +182,40 @@ describe('rangeText', () => {
     expect(rangeText(4230)).toBe('4.2 km');
     expect(rangeText(9990)).toBe('10 km');
     expect(rangeText(18_400)).toBe('18 km');
+  });
+});
+
+describe('lineBlocked', () => {
+  const eye = { x: 0, y: 1532, z: 0 };
+  const peak = { x: 0, y: 3850, z: -20_000 };
+
+  it('hides a far peak behind the slope right in front of you', () => {
+    // A hump 60 m ahead, 40 m above the eye, then a valley out to the peak.
+    const ground = (_x: number, z: number) =>
+      z < -40 && z > -80 ? 1572 : z < -19_900 ? 3800 : 1000;
+    expect(lineBlocked(ground, eye, peak)).toBe(true);
+  });
+
+  it('shows a peak with nothing in the way, including its own summit under the tag', () => {
+    const ground = (_x: number, z: number) => (z < -19_990 ? 3840 : 1000);
+    expect(lineBlocked(ground, eye, peak)).toBe(false);
+  });
+
+  it('catches a ridge far out along the line', () => {
+    const ground = (_x: number, z: number) => (z < -12_000 && z > -12_400 ? 3500 : 1000);
+    expect(lineBlocked(ground, eye, peak)).toBe(true);
+  });
+
+  it('takes a few hundred samples at most, even to the horizon', () => {
+    let n = 0;
+    lineBlocked(
+      () => {
+        n++;
+        return 0;
+      },
+      eye,
+      { x: 0, y: 4800, z: -60_000 },
+    );
+    expect(n).toBeLessThan(400);
   });
 });

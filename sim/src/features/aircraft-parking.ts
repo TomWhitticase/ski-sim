@@ -12,8 +12,12 @@ export interface ParkingSpot {
   name: string;
 }
 
-/** Runways shorter than this get no plane (m): a strip a Porter can't use. */
-export const MIN_RUNWAY = 200;
+/**
+ * Runways shorter than this get no plane (m): a strip a Porter can't use. Parked at 2,200 kg
+ * it lifts off level groomed snow at 1,800 m in ~130 m, and in ~100 m down a 12 % strip
+ * (Chamonix's 196 m Altiport Philippe Cachat).
+ */
+export const MIN_RUNWAY = 150;
 /** A plane waits this far in from the runway's top threshold (m). */
 const THRESHOLD_IN = 18;
 /** Helicopters on pads at least this far apart (a row of pads gets a few, not one each). */

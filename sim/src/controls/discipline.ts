@@ -158,6 +158,9 @@ export function boardHandling(s: BoardSetup): SkiHandling {
     // But a flat-base skid / flat spin is loose and easy on a board.
     pivotRate: 1.25 * length ** -0.8 * waist ** -0.1,
     edgeRate: 0.8 * waist ** -0.8 * (1 + 0.15 * stiff),
+    // Carving: a board's sidecut is tight (6–11 m), so it carves round quicker than skis.
+    sidecutRadius: s.radius,
+    carveGrip: B.carveGrip * length ** 0.5,
     // One back foot out of its binding pushing on the snow: slower than skating on two skis.
     pushAccel: BOARD_PUSH.accel,
     pushMaxSpeed: BOARD_PUSH.maxSpeed,

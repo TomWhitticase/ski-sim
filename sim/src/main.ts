@@ -85,7 +85,7 @@ import { loadMonth } from './env/weather-calendar';
 import { weatherProvenance } from './env/weather-source';
 import { ObstacleIndex } from './features/obstacles';
 import { createBuildings } from './features/buildings';
-import { airfieldSolids, createAirfields, surfaceLift } from './features/airfields';
+import { airfieldSolids, createAirfields, SNOW_PAINT, surfaceLift } from './features/airfields';
 import { AircraftFx } from './fx/aircraft-fx';
 import { PassengerControls } from './controls/passenger-controls';
 import { canRefill, chooseSeat } from './net/fleet';
@@ -177,6 +177,7 @@ import {
 } from './ui/labels';
 import { LAST_RESORT_KEY, MainMenu, type ResortEntry, type StartChoice } from './ui/main-menu';
 import { SkiSetupMenu } from './ui/ski-setup-menu';
+import { loadSteering, saveSteering, type SteeringMode } from './controls/ski-steering';
 import { TimeMenu } from './ui/time-menu';
 import { WeatherMenu } from './ui/weather-menu';
 import { Minimap } from './ui/minimap';
@@ -384,6 +385,7 @@ async function main(): Promise<void> {
     announce?: boolean,
   ) => void = () => {};
   let changeBoard: (board: BoardSetup) => void = () => {};
+  let changeSteering: (mode: SteeringMode) => void = () => {};
   const skiSetup = new SkiSetupMenu(
     $('#opt-ski'),
     loadSetup(localStorage),
@@ -403,6 +405,13 @@ async function main(): Promise<void> {
         boardSetup = b;
         saveBoardSetup(localStorage, b);
         changeBoard(b);
+      },
+    },
+    {
+      mode: loadSteering(localStorage),
+      onChange: (mode) => {
+        saveSteering(localStorage, mode);
+        changeSteering(mode);
       },
     },
   );
@@ -874,7 +883,14 @@ async function main(): Promise<void> {
   );
   const restaurants = features.restaurants ?? [];
   const airfields = features.airfields
-    ? createAirfields(features.airfields, (east, north) => groundHeight(east, -north))
+    ? createAirfields(
+        features.airfields,
+        (east, north) => groundHeight(east, -north),
+        // Paint on the snow follows the terrain as drawn (its triangles), not the bilinear
+        // ground, or it sinks into cells that bend.
+        (east, north) =>
+          near.contains(east, north) ? near.surface(east, north) : far.sample(east, north),
+      )
     : null;
   if (airfields) scene.add(airfields.root);
   const roads = features.roads
@@ -941,7 +957,8 @@ async function main(): Promise<void> {
     camera,
     {
       height: footHeight,
-      paved: (x, z) => tarmac(x, -z) > 0,
+      // Snow-pad paint (SNOW_PAINT.lift) is stood on but skied, not walked.
+      paved: (x, z) => tarmac(x, -z) > SNOW_PAINT.lift,
       normal: (x, z, out) => parks.normal(x, z, groundHeight, out),
       rail: (x, z) => parks.rail(x, z, groundHeight(x, z), railContact),
       // World z is -north.
@@ -962,6 +979,8 @@ async function main(): Promise<void> {
     registry.changed('discipline', announce);
   };
   changeBoard = (board) => ski.setBoardSetup(board);
+  ski.steering = loadSteering(localStorage);
+  changeSteering = (mode) => (ski.steering = mode);
   /** Y / the on-screen toggle: flip ski ↔ snowboard in place, momentum carried. */
   const toggleDiscipline = () => {
     discipline = discipline === 'snowboard' ? 'ski' : 'snowboard';
@@ -2458,6 +2477,8 @@ async function main(): Promise<void> {
     if (mode === 'ski' && ski.footstep) sound.step();
     if (mode === 'ski' && ski.polePlant) sound.polePlant();
   };
+  // Dev-only: lets capture scripts lay tracks and spray while stepping the skier in-page.
+  if (import.meta.env.DEV) Object.assign(sim, { snowFx: updateSnowFx });
 
   const shotCam = new URLSearchParams(location.search).get('shotcam');
   renderer.setAnimationLoop(() => {

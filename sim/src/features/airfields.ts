@@ -13,6 +13,7 @@ import {
   Vector2,
   Vector3,
 } from 'three/webgpu';
+import { cameraProjectionMatrix, modelViewMatrix, positionLocal, vec4 } from 'three/tsl';
 
 import { helipadPaint, type Paint, ringQuads, runwayMarks } from './airfield-markings';
 import type { Solid } from './obstacles';
@@ -45,6 +46,13 @@ const POLE_BAND: RGB = [0.75, 0.08, 0.06];
  */
 export const LAYER = { apron: 0.1, taxiway: 0.14, runway: 0.18, helipad: 0.22 } as const;
 export const PAINT_LIFT = 0.03;
+/**
+ * Paint and dye on snow (a snow helipad's ring and H, a snow runway's dye) lie on the snow
+ * itself: you ski over them, not under. They're drawn as their own mesh, nudged toward the
+ * camera by this share of their distance so the terrain (triangulated and LOD'd
+ * differently) never pokes through, yet close by it's millimetres, under the skis.
+ */
+export const SNOW_PAINT = { lift: 0.05, pull: 0.003 } as const;
 /** Rooftop pads: just above the roof. */
 const ROOF_LIFT = 0.05;
 /** Draped quads are cut into pieces no longer than this, so they follow the ground. */
@@ -68,6 +76,9 @@ const LIMP = 72; // degrees below level with no wind
 export class Builder {
   readonly positions: number[] = [];
   readonly colours: number[] = [];
+
+  /** `step`: the longest piece a draped quad is cut into (m). */
+  constructor(readonly step = DRAPE_STEP) {}
 
   tri(a: number[], b: number[], c: number[], colour: RGB): void {
     for (const [e, y, n] of [a, b, c]) {
@@ -93,8 +104,8 @@ export class Builder {
     height: (e: number, n: number) => number,
     colour: RGB,
   ): void {
-    const ns = Math.max(1, Math.ceil(along / DRAPE_STEP));
-    const nt = Math.max(1, Math.ceil(across / DRAPE_STEP));
+    const ns = Math.max(1, Math.ceil(along / this.step));
+    const nt = Math.max(1, Math.ceil(across / this.step));
     const p = (i: number, j: number) => {
       const [e, n] = at(i / ns, j / nt);
       return [e, height(e, n), n];
@@ -213,7 +224,7 @@ export class Polyline {
   }
 }
 
-function runway(b: Builder, r: Runway, ground: Ground): void {
+function runway(b: Builder, r: Runway, ground: Ground, onSnow: SnowPaint): void {
   const line = new Polyline(r.line);
   const half = r.width / 2;
   const surface = (e: number, n: number) => ground(e, n) + LAYER.runway;
@@ -222,12 +233,13 @@ function runway(b: Builder, r: Runway, ground: Ground): void {
     // A groomed snow runway: the snow, its markers, and orange dye sprayed along its edges
     // and centre and across its ends (synthetic, like all the paint), so it reads from
     // the air.
+    const dye = (e: number, n: number) => onSnow.ground(e, n) + SNOW_PAINT.lift;
     for (const m of snowRunwayDye(line.length, r.width)) {
-      b.drape(
+      onSnow.b.drape(
         (s, t) => line.at(m.u0 + (m.u1 - m.u0) * s, m.v1 - (m.v1 - m.v0) * t),
         m.u1 - m.u0,
         m.v1 - m.v0,
-        paint,
+        dye,
         DYE,
       );
     }
@@ -251,12 +263,16 @@ function runway(b: Builder, r: Runway, ground: Ground): void {
   }
 }
 
-function helipad(b: Builder, p: Helipad, ground: Ground): void {
+function helipad(b: Builder, p: Helipad, ground: Ground, onSnow: SnowPaint): void {
   const snow = p.winter !== 'cleared';
   const base = (e: number, n: number) => (p.roof ? p.top : ground(e, n));
   const lift = p.roof ? ROOF_LIFT : LAYER.helipad;
   const surface = (e: number, n: number) => base(e, n) + lift;
-  const paint = (e: number, n: number) => base(e, n) + lift + PAINT_LIFT;
+  // On a snow pad (not a roof) the paint is on the snow, in the snow-paint mesh.
+  const snowPaint = snow && !p.roof;
+  const pb = snowPaint ? onSnow.b : b;
+  const paint = (e: number, n: number) =>
+    snowPaint ? onSnow.ground(e, n) + SNOW_PAINT.lift : base(e, n) + lift + PAINT_LIFT;
   // Pad frame: x across, y along the heading.
   const t = (p.heading * Math.PI) / 180;
   const [ye, yn] = [Math.sin(t), Math.cos(t)];
@@ -283,7 +299,7 @@ function helipad(b: Builder, p: Helipad, ground: Ground): void {
   }
   const pad = helipadPaint(p.size, snow);
   for (const m of pad.h) {
-    b.drape(
+    pb.drape(
       (s, u) => to(m.x0 + (m.x1 - m.x0) * s, m.y0 + (m.y1 - m.y0) * u),
       m.x1 - m.x0,
       m.y1 - m.y0,
@@ -292,11 +308,28 @@ function helipad(b: Builder, p: Helipad, ground: Ground): void {
     );
   }
   const quad = (q: [number, number][], colour: RGB) => {
+    if (snowPaint) {
+      // On the snow: draped (bilinear between the corners), so it follows the drawn surface.
+      const c = q.map(([x, y]) => to(x, y));
+      const lerp = (u: EN, v: EN, k: number): EN => [
+        u[0] + (v[0] - u[0]) * k,
+        u[1] + (v[1] - u[1]) * k,
+      ];
+      const len = (u: EN, v: EN) => Math.hypot(v[0] - u[0], v[1] - u[1]);
+      pb.drape(
+        (s, t) => lerp(lerp(c[0]!, c[1]!, s), lerp(c[3]!, c[2]!, s), t),
+        Math.max(len(c[0]!, c[1]!), len(c[3]!, c[2]!)),
+        Math.max(len(c[0]!, c[3]!), len(c[1]!, c[2]!)),
+        paint,
+        colour,
+      );
+      return;
+    }
     const pts = q.map(([x, y]) => {
       const [e, n] = to(x, y);
       return [e, paint(e, n), n];
     });
-    b.quad(pts[0]!, pts[1]!, pts[2]!, pts[3]!, colour);
+    pb.quad(pts[0]!, pts[1]!, pts[2]!, pts[3]!, colour);
   };
   for (const q of ringQuads(pad.circle.radius, pad.circle.width)) {
     quad(q, PAINT[snow ? 'red' : 'yellow']);
@@ -420,6 +453,9 @@ export function snowRunwayDye(
  * surface there (runway, taxiway, apron or ground-level helipad, each on its `LAYER`),
  * or 0 off them. Feet and sled runners stand on it instead of sinking through.
  */
+/** A ground-level pad's surface: concrete when cleared, else its paint on the snow. */
+const padLift = (p: Helipad) => (p.winter === 'cleared' ? LAYER.helipad : SNOW_PAINT.lift);
+
 export function surfaceLift(data: Airfields): (east: number, north: number) => number {
   interface Strip {
     a: EN;
@@ -436,7 +472,7 @@ export function surfaceLift(data: Airfields): (east: number, north: number) => n
   for (const t of data.taxiways)
     if (t.winter === 'cleared') add(t.line, t.width / 2, LAYER.taxiway);
   const aprons = data.aprons.filter((a) => a.winter === 'cleared').map((a) => a.ring);
-  const pads = data.helipads.filter((p) => p.winter === 'cleared' && !p.roof);
+  const pads = data.helipads.filter((p) => !p.roof);
   // One box round everything, so the common case (nowhere near an airfield) is cheap.
   let [w, s, e, n] = [Infinity, Infinity, -Infinity, -Infinity];
   const grow = (x: number, y: number, r: number) => {
@@ -456,12 +492,12 @@ export function surfaceLift(data: Airfields): (east: number, north: number) => n
       const dn = north - p.north;
       const half = p.size / 2;
       if (p.shape === 'circle') {
-        if (de * de + dn * dn < half * half) return LAYER.helipad;
+        if (de * de + dn * dn < half * half) return padLift(p);
       } else {
         const t = (p.heading * Math.PI) / 180;
         const along = de * Math.sin(t) + dn * Math.cos(t);
         const across = de * Math.cos(t) - dn * Math.sin(t);
-        if (Math.abs(along) < half && Math.abs(across) < half) return LAYER.helipad;
+        if (Math.abs(along) < half && Math.abs(across) < half) return padLift(p);
       }
     }
     for (const { a, b, half, lift: l } of strips) {
@@ -552,8 +588,23 @@ export interface AirfieldMeshes {
  * the snow), snowbanks, edge markers and windsock masts as one static mesh; the socks
  * as one instanced mesh that follows the wind.
  */
-export function createAirfields(data: Airfields, ground: Ground): AirfieldMeshes {
+/** Paint on the snow: its own builder, draped finely on the terrain as drawn. */
+interface SnowPaint {
+  b: Builder;
+  ground: Ground;
+}
+
+/**
+ * `drawn` is the terrain as drawn (`Heightmap.surface`, the mesh's triangles), which paint
+ * lying on the snow follows; `ground` (bilinear) places everything else.
+ */
+export function createAirfields(
+  data: Airfields,
+  ground: Ground,
+  drawn: Ground = ground,
+): AirfieldMeshes {
   const b = new Builder();
+  const onSnow: SnowPaint = { b: new Builder(1), ground: drawn };
   const apron = (e: number, n: number) => ground(e, n) + LAYER.apron;
   for (const a of data.aprons) {
     if (a.winter === 'cleared') b.cap(a.ring, apron, ASPHALT);
@@ -580,8 +631,8 @@ export function createAirfields(data: Airfields, ground: Ground): AirfieldMeshes
       PAINT.yellow,
     );
   }
-  for (const r of data.runways) runway(b, r, ground);
-  for (const p of data.helipads) helipad(b, p, ground);
+  for (const r of data.runways) runway(b, r, ground, onSnow);
+  for (const p of data.helipads) helipad(b, p, ground, onSnow);
   for (const bank of data.snowbanks) snowbank(b, bank, ground);
   for (const [e, n, g] of data.markers) {
     const { height, radius, pole, board } = MARKER_CONE;
@@ -614,6 +665,20 @@ export function createAirfields(data: Airfields, ground: Ground): AirfieldMeshes
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     mesh.name = 'airfield-surfaces';
+    root.add(mesh);
+  }
+  if (onSnow.b.positions.length) {
+    const material = new MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.9 });
+    // Same pixel, slightly nearer: scaling the view position keeps it on its view ray.
+    const view = modelViewMatrix.mul(vec4(positionLocal, 1));
+    material.vertexNode = cameraProjectionMatrix.mul(
+      vec4(view.xyz.mul(1 - SNOW_PAINT.pull), view.w),
+    );
+    const mesh = new Mesh(onSnow.b.geometry(), material);
+    // Paint casts no shadow (it's flat on the snow; a shadow drew a dark halo round it).
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    mesh.name = 'airfield-snow-paint';
     root.add(mesh);
   }
   const socks = data.windsocks.length
