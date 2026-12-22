@@ -12,6 +12,12 @@ export interface CameraSettings {
   /** Third-person camera distance (× each mode's default). */
   chaseDistance: number;
   /**
+   * Camera motion skiing in third person (0 = off, the default; 1 = full): the chase camera
+   * lags the skier's acceleration, rolls a little into the lean and shakes faintly at speed.
+   * Off by default, as camera roll makes some players motion-sick.
+   */
+  cameraMotion: number;
+  /**
    * What flies a plane or helicopter on a desktop: the mouse as the stick (the arrow keys
    * work too), or the arrow keys alone, the mouse then only looking round.
    */
@@ -25,6 +31,7 @@ export const DEFAULT_CAMERA: Readonly<CameraSettings> = {
   sensitivity: 1,
   invertY: false,
   chaseDistance: 1,
+  cameraMotion: 0,
   flyWith: 'mouse',
 };
 
@@ -36,6 +43,7 @@ export const CAMERA_RANGES: Record<NumericKey, { min: number; max: number; step:
   speedFov: { min: 0, max: 20, step: 1 },
   sensitivity: { min: 0.2, max: 3, step: 0.05 },
   chaseDistance: { min: 0.6, max: 2.5, step: 0.05 },
+  cameraMotion: { min: 0, max: 1, step: 0.05 },
 };
 
 const KEY = 'ski-sim.camera';

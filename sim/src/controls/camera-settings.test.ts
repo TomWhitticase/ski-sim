@@ -38,6 +38,20 @@ describe('camera settings', () => {
     expect(c.invertY).toBe(false);
   });
 
+  it('keeps camera motion off by default, within 0–100 %, and remembers it', () => {
+    expect(DEFAULT_CAMERA.cameraMotion).toBe(0);
+    expect(sanitizeCamera({ cameraMotion: 3 }).cameraMotion).toBe(1);
+    expect(sanitizeCamera({ cameraMotion: -1 }).cameraMotion).toBe(0);
+    expect(sanitizeCamera({ cameraMotion: 'on' }).cameraMotion).toBe(0);
+    // A camera saved before the setting existed keeps it off.
+    expect(sanitizeCamera({ fovThird: 80 }).cameraMotion).toBe(0);
+    const s = memory();
+    Object.assign(cameraSettings, { cameraMotion: 0.6 });
+    saveCamera(s);
+    Object.assign(cameraSettings, DEFAULT_CAMERA);
+    expect(loadCamera(s).cameraMotion).toBe(0.6);
+  });
+
   it('round-trips through storage into the live settings', () => {
     const s = memory();
     Object.assign(cameraSettings, { fovFirst: 90, invertY: true, chaseDistance: 1.5 });
