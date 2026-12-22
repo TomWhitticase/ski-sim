@@ -44,8 +44,9 @@ import {
 } from './tree-placement';
 
 const SNOW = vec3(0.92, 0.94, 0.98);
-const NEEDLES = vec3(0.045, 0.08, 0.055);
-const NEEDLES_LIGHT = vec3(0.07, 0.11, 0.065);
+/** Spruce needles: the bluest and yellowest greens a tree takes (× up to 1.5 lighter). */
+const NEEDLES_BLUE = vec3(0.04, 0.085, 0.06);
+const NEEDLES_YELLOW = vec3(0.075, 0.1, 0.035);
 const TWIGS = vec3(0.2, 0.15, 0.11);
 const BARK = vec3(0.12, 0.08, 0.06);
 
@@ -371,7 +372,12 @@ function createTreeMaterial(): MeshStandardNodeMaterial {
     vec3(n.x.mul(c).sub(n.z.mul(s)), n.y, n.x.mul(s).add(n.z.mul(c))).normalize(),
   );
 
-  const needles = mix(NEEDLES, NEEDLES_LIGHT, r2);
+  // Each spruce its own green, from a bluer one to a yellower one (r1), lighter or darker
+  // (r2), and darker low down, where the branches shade each other. By height alone, so
+  // every detail level gets the same colour (`forest.spec.ts` matches them within 10 %).
+  const hue = mix(NEEDLES_BLUE, NEEDLES_YELLOW, r1);
+  const lower = mix(float(0.7), float(1.08), positionGeometry.y.clamp(0, 1));
+  const needles = mix(hue, hue.mul(1.5), r2).mul(lower);
   const foliage = mix(needles, TWIGS, species);
   // Snow on the tiers (the geometry has already taken it off steep faces), thinner on
   // bare larch twigs.
