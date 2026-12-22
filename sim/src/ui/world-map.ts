@@ -3,6 +3,7 @@ import type { Place } from '../nav/places';
 import {
   AIRFIELD_LABEL_COLOUR,
   RESTAURANT_COLOUR,
+  drawAirfieldIcon,
   drawBorders,
   drawRestaurantIcon,
 } from './map-icons';
@@ -85,6 +86,8 @@ export const AIRFIELD_COLOURS = { paved: '#4e5056', snow: '#b2bac6', label: AIRF
 /** Airfield names show from this zoom in; heliports' from closer. */
 const AIRFIELD_NAMES_MPP = 30;
 const HELIPORT_NAMES_MPP = 8;
+/** Airfield and heliport badges' radius (px), a touch larger than the minimap's. */
+const AIRFIELD_BADGE_RADIUS = 8;
 /** Restaurant names appear once zoomed in this far (metres per pixel); dots before that. */
 const RESTAURANT_NAMES_MPP = 5;
 
@@ -342,16 +345,20 @@ export class WorldMap {
 
     drawBorders(ctx, data.borders, (e, n) => this.toScreen(e, n), 1);
     this.drawBorderNames(tryPlace);
-    this.drawPlayer();
-    this.drawMarker();
+    // Airfield and heliport badges (as on the minimap) at every zoom: they claim their space
+    // before the names around them, and are drawn over the lift lines (below).
+    const airfieldBadges = this.placeAirfields(tryPlace);
     this.drawPlaceNames(tryPlace);
-    this.drawAirfieldNames(tryPlace);
     if (this.show.lift) this.drawLifts(tryPlace);
     if (this.show.piste && this.mpp < 6) this.drawPisteNames(tryPlace);
     if (this.show.peak) this.drawPeaks(tryPlace);
     if (shapes)
       this.roads()?.drawLabels(ctx, this.mpp, (e, n) => this.toScreen(e, n), { w, h }, tryPlace);
     if (this.show.restaurant && this.mpp < RESTAURANT_ICONS_MPP) this.drawRestaurants(tryPlace);
+    airfieldBadges();
+    // You and your guide marker on top of the map's own marks, as on the minimap.
+    this.drawPlayer();
+    this.drawMarker();
     this.drawOthers();
     if (this.hoverPlace) this.drawHighlight(this.hoverPlace.pose);
     this.updateScaleBar();
@@ -572,25 +579,44 @@ export class WorldMap {
     }
   }
 
-  /** "Altiport de Courchevel": airfields from AIRFIELD_NAMES_MPP in, heliports closer. */
-  private drawAirfieldNames(
+  /**
+   * Airfields and heliports: a plane or H badge, as on the minimap, at every zoom (one per
+   * spot: a heliport beside an altiport shows once zoomed in enough to separate them), and
+   * the name above it ("Altiport de Courchevel") from AIRFIELD_NAMES_MPP in, heliports'
+   * from closer. Places them now; the returned function draws them.
+   */
+  private placeAirfields(
     tryPlace: (cx: number, top: number, w: number, h: number) => boolean,
-  ): void {
+  ): () => void {
     const { ctx } = this;
     ctx.font = '600 12px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    for (const a of this.data.airfields?.aerodromes ?? []) {
-      if (this.mpp > (a.kind === 'heliport' ? HELIPORT_NAMES_MPP : AIRFIELD_NAMES_MPP)) continue;
+    const draws: (() => void)[] = [];
+    const w = this.canvas.clientWidth;
+    const h = this.canvas.clientHeight;
+    // Airfields before heliports, so a shared spot shows the plane.
+    const fields = [...(this.data.airfields?.aerodromes ?? [])].sort(
+      (a, b) => Number(a.kind === 'heliport') - Number(b.kind === 'heliport'),
+    );
+    for (const a of fields) {
       const [x, y] = this.toScreen(a.east, a.north);
-      const name = `${a.kind === 'heliport' ? 'Ⓗ' : '✈'} ${a.name}`;
-      const width = ctx.measureText(name).width + 12;
-      if (!tryPlace(x, y - 26, width, 18)) continue;
-      ctx.fillStyle = AIRFIELD_COLOURS.label;
-      this.pill(x - width / 2, y - 26, width, 18);
-      ctx.fillStyle = '#fff';
-      ctx.fillText(name, x, y - 17);
+      if (x < -20 || y < -20 || x > w + 20 || y > h + 20) continue;
+      const r = AIRFIELD_BADGE_RADIUS;
+      if (!tryPlace(x, y - r, 2 * r, 2 * r)) continue;
+      draws.push(() => drawAirfieldIcon(ctx, x, y, r, a.kind));
+      if (this.mpp > (a.kind === 'heliport' ? HELIPORT_NAMES_MPP : AIRFIELD_NAMES_MPP)) continue;
+      const width = ctx.measureText(a.name).width + 12;
+      if (!tryPlace(x, y - r - 21, width, 18)) continue;
+      draws.push(() => {
+        ctx.font = '600 12px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = AIRFIELD_COLOURS.label;
+        this.pill(x - width / 2, y - r - 21, width, 18);
+        ctx.fillStyle = '#fff';
+        ctx.fillText(a.name, x, y - r - 12);
+      });
     }
+    return () => draws.forEach((draw) => draw());
   }
 
   private roads(): RoadLayer | undefined {
@@ -1073,6 +1099,11 @@ export class WorldMap {
     if (strips.some((r) => r.winter !== 'cleared'))
       rows.push(['runway', AIRFIELD_COLOURS.snow, 'Snow runway']);
     if (fields?.helipads.length) rows.push(['helipad', AIRFIELD_COLOURS.paved, 'Helipad']);
+    const aerodromes = fields?.aerodromes ?? [];
+    if (aerodromes.some((a) => a.kind === 'airfield'))
+      rows.push(['airfield', AIRFIELD_COLOURS.label, 'Airfield']);
+    if (aerodromes.some((a) => a.kind === 'heliport'))
+      rows.push(['heliport', AIRFIELD_COLOURS.label, 'Heliport']);
     const roads = this.roads();
     if (roads?.has.main) rows.push(['road', ROAD_COLOURS.main, 'Main road']);
     if (roads?.has.cleared) rows.push(['road', ROAD_COLOURS.minor, 'Road, cleared']);

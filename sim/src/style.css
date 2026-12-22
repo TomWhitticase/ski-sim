@@ -2240,6 +2240,28 @@ body.rules-no-lift-skip [data-touch='skip'] {
   box-shadow: 0 0 0 1.5px #fff;
 }
 
+.map-key-airfield::before,
+.map-key-heliport::before {
+  content: '\2708\FE0E';
+  position: absolute;
+  left: 5px;
+  top: -1px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--swatch);
+  box-shadow: 0 0 0 1.5px #fff;
+  color: #fff;
+  font:
+    700 9px/13px system-ui,
+    sans-serif;
+  text-align: center;
+}
+
+.map-key-heliport::before {
+  content: 'H';
+}
+
 .map-key-peak::before {
   content: '';
   position: absolute;

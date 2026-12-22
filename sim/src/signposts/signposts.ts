@@ -45,6 +45,7 @@ import {
   naShape,
   quantiseArrow,
 } from './layout';
+import { NEAR, planNear, type Slot, SlotAllocator, unitsFor } from './near-atlas';
 
 export type { Blade } from './layout';
 
@@ -115,14 +116,15 @@ class Atlas {
       c.draw(ctx);
       ctx.restore();
     }
-    const t = new CanvasTexture(this.canvas);
-    t.colorSpace = SRGBColorSpace;
-    t.minFilter = LinearMipmapLinearFilter;
-    t.anisotropy = 8;
-    return t;
+    return signTexture(this.canvas);
   }
 
   private scale = 1;
+
+  /** A queued cell's size and how to draw it (at full resolution, at the origin). */
+  cell(i: number): { w: number; h: number; draw: (ctx: CanvasRenderingContext2D) => void } {
+    return this.cells[i]!;
+  }
 
   /** [u0, vBottom, u1, vTop] for CanvasTexture's default flipY (after pack()). */
   uv(i: number): [number, number, number, number] {
@@ -131,6 +133,25 @@ class Atlas {
     const H = this.canvas.height / this.scale;
     return [r.x / W, 1 - (r.y + r.h) / H, (r.x + r.w) / W, 1 - r.y / H];
   }
+}
+
+function signTexture(canvas: HTMLCanvasElement): CanvasTexture {
+  const t = new CanvasTexture(canvas);
+  t.colorSpace = SRGBColorSpace;
+  t.minFilter = LinearMipmapLinearFilter;
+  t.anisotropy = 8;
+  return t;
+}
+
+/** The text faces' material: an atlas read through each instance's UV rectangle. */
+function faceMaterial(atlas: CanvasTexture, rects: InstancedBufferAttribute) {
+  const r = instancedBufferAttribute<'vec4'>(rects, 'vec4');
+  const material = new MeshBasicNodeMaterial({ transparent: false });
+  const sample = texture(atlas, vec2(mix(r.x, r.z, uv().x), mix(r.y, r.w, uv().y)));
+  material.colorNode = sample;
+  material.opacityNode = sample.a;
+  material.alphaTest = 0.5;
+  return material;
 }
 
 const FONT = "'Geist', system-ui, sans-serif";
@@ -419,6 +440,8 @@ export interface Signposts {
   sites: SignSite[];
   variant: Variant;
   stats: { sites: number; faces: number; posts: number; bodies: number; atlas: [number, number] };
+  /** Ids of the signs whose text is drawn at full resolution (the nearest few). */
+  readonly near: number[];
   update(camera: Camera): void;
   /** Hide/show the HUD readout (driven by the Display "Sign readout" toggle). */
   setHintEnabled(on: boolean): void;
@@ -445,7 +468,7 @@ export async function createSignposts(
   await document.fonts?.load(`700 40px 'Geist Mono'`).catch(() => undefined);
 
   const atlas = new Atlas();
-  const faces: { m: Matrix4; cell: number }[] = [];
+  const faces: { m: Matrix4; cell: number; site: number }[] = [];
   const bodies: { m: Matrix4; colour: number }[] = [];
   const posts: Matrix4[] = [];
   const q = new Quaternion();
@@ -463,7 +486,7 @@ export async function createSignposts(
       new Vector3(1, top + 0.4, 1),
     );
 
-  for (const site of variant === 'off' ? [] : sites) {
+  for (const [siteIndex, site] of (variant === 'off' ? [] : sites).entries()) {
     const base = new Vector3(site.east, ground(site.east, site.north), -site.north);
     const face = dirOf(site.facing); // toward arriving skiers
     const right = new Vector3().crossVectors(face, Y).normalize().negate(); // skier's right
@@ -481,7 +504,11 @@ export async function createSignposts(
         m: compose(centre.clone().addScaledVector(face, -0.04), face, W + 0.08, H + 0.08, 0.06),
         colour: 0x2a2e35,
       });
-      faces.push({ m: compose(centre.clone().addScaledVector(face, 0.04), face, W, H), cell });
+      faces.push({
+        m: compose(centre.clone().addScaledVector(face, 0.04), face, W, H),
+        cell,
+        site: siteIndex,
+      });
       for (const s of [-1, 1]) {
         const foot = base
           .clone()
@@ -522,7 +549,11 @@ export async function createSignposts(
           ),
           colour: 0x23262c,
         });
-        faces.push({ m: compose(centre.clone().addScaledVector(face, 0.045), face, W, H), cell });
+        faces.push({
+          m: compose(centre.clone().addScaledVector(face, 0.045), face, W, H),
+          cell,
+          site: siteIndex,
+        });
       });
     } else if (kind === 'marker') {
       // Numbered plates stacked up one post: each on its own backing panel, the post behind.
@@ -538,7 +569,11 @@ export async function createSignposts(
           m: compose(centre.clone().addScaledVector(face, 0.0), face, P + 0.06, P + 0.06, 0.06),
           colour: 0x23262c,
         });
-        faces.push({ m: compose(centre.clone().addScaledVector(face, 0.05), face, P, P), cell });
+        faces.push({
+          m: compose(centre.clone().addScaledVector(face, 0.05), face, P, P),
+          cell,
+          site: siteIndex,
+        });
       });
     }
   }
@@ -578,23 +613,8 @@ export async function createSignposts(
   }
 
   const texture_ = atlas.pack();
-  if (faces.length) {
-    const rects = new InstancedBufferAttribute(
-      new Float32Array(faces.flatMap((f) => atlas.uv(f.cell))),
-      4,
-    );
-    const r = instancedBufferAttribute<'vec4'>(rects, 'vec4');
-    const material = new MeshBasicNodeMaterial({ transparent: false });
-    const sample = texture(texture_, vec2(mix(r.x, r.z, uv().x), mix(r.y, r.w, uv().y)));
-    material.colorNode = sample;
-    material.opacityNode = sample.a;
-    material.alphaTest = 0.5;
-    const mesh = new InstancedMesh(new PlaneGeometry(1, 1), material, faces.length);
-    faces.forEach((f, i) => mesh.setMatrixAt(i, f.m));
-    mesh.computeBoundingSphere();
-    mesh.name = 'signpost-faces';
-    root.add(mesh);
-  }
+  const near = faces.length ? createNearFaces(faces, atlas, texture_) : null;
+  if (near) root.add(near.far, near.mesh);
   if (bodies.length) {
     const mesh = new InstancedMesh(
       new BoxGeometry(1, 1, 1),
@@ -634,6 +654,7 @@ export async function createSignposts(
   let enabled = new URLSearchParams(location.search).get('signhint') !== '0';
   const camDir = new Vector3();
   const update = (camera: Camera) => {
+    near?.update(camera, sites);
     if (variant === 'off' || !enabled) {
       if (!hint.hidden) {
         hint.hidden = true;
@@ -687,6 +708,9 @@ export async function createSignposts(
       bodies: bodies.length,
       atlas: [atlas.canvas.width, atlas.canvas.height],
     },
+    get near() {
+      return near ? near.resident() : [];
+    },
     update,
     setHintEnabled(on: boolean) {
       enabled = on;
@@ -711,4 +735,111 @@ export async function loadSignposts(url: string): Promise<SignSite[] | null> {
   } catch {
     return null;
   }
+}
+
+/**
+ * The text faces: every face from the shared atlas (shrunk on big resorts), plus the nearest
+ * signs' faces again from a small full-resolution atlas (`near-atlas.ts`), drawn when they come
+ * within reach. A face shown sharp is hidden (zero-scaled) in the shared mesh.
+ */
+function createNearFaces(
+  faces: { m: Matrix4; cell: number; site: number }[],
+  atlas: Atlas,
+  shared: CanvasTexture,
+) {
+  const plane = new PlaneGeometry(1, 1);
+  const rects = new InstancedBufferAttribute(
+    new Float32Array(faces.flatMap((f) => atlas.uv(f.cell))),
+    4,
+  );
+  const far = new InstancedMesh(plane, faceMaterial(shared, rects), faces.length);
+  faces.forEach((f, i) => far.setMatrixAt(i, f.m));
+  far.computeBoundingSphere();
+  far.name = 'signpost-faces';
+
+  const canvas = document.createElement('canvas');
+  canvas.width = NEAR.columns * NEAR.columnPx;
+  canvas.height = NEAR.units * NEAR.unitPx;
+  const ctx = canvas.getContext('2d')!;
+  const sharp = signTexture(canvas);
+  const capacity = NEAR.columns * NEAR.units;
+  const nearRects = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4);
+  const mesh = new InstancedMesh(plane, faceMaterial(sharp, nearRects), capacity);
+  mesh.count = 0;
+  mesh.frustumCulled = false; // a handful of faces near the camera
+  mesh.name = 'signpost-faces-near';
+
+  const bySite = new Map<number, number[]>();
+  faces.forEach((f, i) => bySite.set(f.site, [...(bySite.get(f.site) ?? []), i]));
+  const units = new Map(
+    [...bySite].map(([site, list]) => [
+      site,
+      unitsFor(list.map((i) => atlas.cell(faces[i]!.cell).h)),
+    ]),
+  );
+  const resident = new Map<number, Slot>();
+  const allocator = new SlotAllocator();
+  /** Per face shown sharp: its rectangle in the near atlas. */
+  const nearRect = new Map<number, [number, number, number, number]>();
+  const hidden = new Matrix4().makeScale(0, 0, 0);
+  const W = canvas.width;
+  const H = canvas.height;
+
+  const draw = (site: number, slot: Slot) => {
+    const x = slot.col * NEAR.columnPx;
+    let y = slot.row * NEAR.unitPx;
+    ctx.clearRect(x, y, NEAR.columnPx, slot.units * NEAR.unitPx);
+    for (const i of bySite.get(site)!) {
+      const cell = atlas.cell(faces[i]!.cell);
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.beginPath();
+      ctx.rect(0, 0, cell.w, cell.h);
+      ctx.clip();
+      cell.draw(ctx);
+      ctx.restore();
+      nearRect.set(i, [x / W, 1 - (y + cell.h) / H, (x + cell.w) / W, 1 - y / H]);
+      far.setMatrixAt(i, hidden);
+      y += Math.ceil(cell.h / NEAR.unitPx) * NEAR.unitPx;
+    }
+  };
+
+  const candidates: { id: number; distance: number; units: number }[] = [];
+  return {
+    far,
+    mesh,
+    resident: () => [...resident.keys()],
+    update(camera: Camera, sites: SignSite[]) {
+      candidates.length = 0;
+      const { x, z } = camera.position;
+      for (const [site] of bySite) {
+        const s = sites[site]!;
+        const dx = s.east - x;
+        const dz = -s.north - z;
+        const distance = Math.sqrt(dx * dx + dz * dz);
+        if (distance <= NEAR.leave)
+          candidates.push({ id: site, distance, units: units.get(site)! });
+      }
+      const { removed, added } = planNear(candidates, resident, allocator);
+      if (!removed.length && !added.length) return;
+      for (const site of removed) {
+        for (const i of bySite.get(site)!) {
+          far.setMatrixAt(i, faces[i]!.m);
+          nearRect.delete(i);
+        }
+      }
+      for (const site of added) draw(site, resident.get(site)!);
+      let n = 0;
+      for (const [i, rect] of nearRect) {
+        mesh.setMatrixAt(n, faces[i]!.m);
+        nearRects.array.set(rect, n * 4);
+        n++;
+      }
+      mesh.count = n;
+      mesh.instanceMatrix.needsUpdate = true;
+      nearRects.needsUpdate = true;
+      far.instanceMatrix.needsUpdate = true;
+      if (added.length) sharp.needsUpdate = true;
+    },
+  };
 }

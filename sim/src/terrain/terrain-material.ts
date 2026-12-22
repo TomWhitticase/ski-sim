@@ -2,6 +2,8 @@ import {
   abs,
   cameraPosition,
   color,
+  dFdx,
+  dFdy,
   Discard,
   Fn,
   float,
@@ -83,6 +85,13 @@ export interface PisteShading {
     on: UniformNode<'float', number>;
   };
 }
+
+/**
+ * Piste edge lines (each side of the run's edge): this many pixels up close, but never wider
+ * on the ground than the metres given, so far-off runs keep their true width rather than
+ * fattening into thick bands (they thin and fade out instead).
+ */
+const PISTE_EDGE = { linePx: 2.2, lineMetres: 2.5, glowPx: 7, glowMetres: 6 };
 
 /** Emissive strength of a fully lit pool on the snow under the floodlights. */
 const FLOODLIT_GLOW = 0.35;
@@ -313,23 +322,43 @@ export function createTerrainMaterial(
     // True (un-premultiplied) difficulty colour; the texture stores colour × coverage.
     const col = overlay.rgb.div(coverage.max(float(0.001))).clamp(0, 1);
     const pdist = cameraPosition.distance(positionWorld);
-    // Screen-space contour through coverage = 0.5 (the run edge): fwidth keeps it a few
-    // pixels wide at any distance (anti-aliased, mip-stable: no shimmer when moving).
+    // Contour through coverage = 0.5 (the run edge), measured in screen pixels: `aa` is the
+    // coverage change per pixel, so `edgePx` is how many pixels this fragment is from the edge
+    // (anti-aliased, mip-stable: no shimmer when moving).
     const aa = fwidth(coverage).max(float(0.0001));
     const edgeDist = coverage.sub(0.5).abs();
+    const edgePx = edgeDist.div(aa);
     const interior = smoothstep(0.45, 0.85, coverage); // 1 well inside a run, 0 at its edge
 
-    // (2) Distance-aware width: the edge grows from ~2.2 px up close to ~5.2 px far away,
-    // and the glow halo from ~7 px to ~13 px, so a run read from a ridge or lift still has a
-    // visible outline.
-    const far = smoothstep(140, 1100, pdist);
-    const line = float(1)
-      .sub(smoothstep(float(0), aa.mul(float(2.2).add(far.mul(3.0))), edgeDist))
-      .mul(0.95);
-    const glow = float(1)
-      .sub(smoothstep(float(0), aa.mul(float(7).add(far.mul(6.0))), edgeDist))
-      .mul(0.22);
-    const farFill = smoothstep(120, 520, pdist).mul(interior).mul(0.13);
+    // (2) True ground width. A fixed pixel width would cover more and more snow with distance
+    // (the runs looked fatter far off), so each line is also capped at a width in metres on
+    // the ground and only thins from there; under a pixel it fades instead of widening.
+    // Metres per pixel across the edge: the coverage gradient per pixel over the same gradient
+    // per metre, which comes from solving the screen derivatives of the ground position.
+    const cx = dFdx(coverage);
+    const cy = dFdy(coverage);
+    const px = dFdx(positionWorld.xz);
+    const py = dFdy(positionWorld.xz);
+    const det = px.x.mul(py.y).sub(px.y.mul(py.x));
+    const perMetre = vec2(py.y.mul(cx).sub(px.y.mul(cy)), px.x.mul(cy).sub(py.x.mul(cx)))
+      .length()
+      .div(det.abs().max(float(1e-8)));
+    const metresPerPx = vec2(cx, cy)
+      .length()
+      .div(perMetre.max(float(1e-6)));
+    /** Up to `px` pixels each side of the edge, but never more than `metres` on the ground. */
+    const band = (pixels: number, metres: number) => {
+      const width = float(metres)
+        .div(metresPerPx.max(float(1e-4)))
+        .min(float(pixels));
+      const soft = width.max(float(1)); // at least a pixel of anti-aliasing
+      return float(1)
+        .sub(smoothstep(float(0), soft, edgePx))
+        .mul(width.div(soft));
+    };
+    const line = band(PISTE_EDGE.linePx, PISTE_EDGE.lineMetres).mul(0.95);
+    const glow = band(PISTE_EDGE.glowPx, PISTE_EDGE.glowMetres).mul(0.22);
+    const farFill = smoothstep(120, 520, pdist).mul(interior).mul(0.18);
     const sig = line.max(glow).max(farFill);
 
     // (3) Colour-change borders. The overlay's difficulty colour changes sharply only where a
@@ -372,7 +401,13 @@ export function createTerrainMaterial(
     // Low thresholds so the screen-space line catches the gradient's falloff and reads as a
     // few-px bar (not a hairline), while staying put on the actual seam — fwidth(col) only
     // spikes where the colour changes, so parallel same-corridor runs aren't flooded.
-    const border = smoothstep(0.08, 0.3, colGrad).mul(interior).mul(hasOther);
+    // It's a pixel-space line too, so it fades out once a pixel covers more than a metre or two
+    // of snow (by then the ~3 m dash aliases anyway) instead of widening on the ground.
+    const footprint = det.abs().sqrt(); // metres per pixel, the geometric mean of both axes
+    const border = smoothstep(0.08, 0.3, colGrad)
+      .mul(interior)
+      .mul(hasOther)
+      .mul(smoothstep(2.5, 0.8, footprint));
     // Drawn as a two-colour diagonal dash (~2.9 m) in both runs' colours: a clear "it changes
     // here" threshold, consistent with the coloured edge. Diagonal so it reads at any angle.
     const dash = positionWorld.x.add(positionWorld.z).mul(0.35).fract();

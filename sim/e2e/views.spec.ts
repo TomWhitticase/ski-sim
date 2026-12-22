@@ -211,6 +211,12 @@ const VIEWS = [
     name: 'sign-lift-top-board',
     query: 'resort=romme-alpin&at=60.383780,15.402185,390.9&heading=118.7&pitch=-0.9',
   },
+  // Close up (4 m) at a 3 Vallées fork: the resort's shared sign atlas is shrunk to ~15%, so
+  // this checks the nearest signs' full-resolution copy (signposts/near-atlas.ts).
+  {
+    name: 'sign-close-3v-fork',
+    query: 'at=45.297266,6.506401,2772.2&heading=305.6&pitch=-2',
+  },
   {
     name: 'sign-marker-numbered',
     query: 'resort=romme-alpin&at=60.384078,15.403326,388.7&heading=17.7&pitch=-1&signs=marker',
@@ -405,6 +411,11 @@ test('signposts load and the readout shows the sign ahead', async ({ page }) => 
     () => (window.__sim as unknown as { signposts: { stats: { faces: number } } }).signposts.stats,
   );
   expect(stats.faces).toBeGreaterThan(0);
+  // The fork 12 m ahead has its text redrawn at full resolution.
+  const near = await page.evaluate(
+    () => (window.__sim as unknown as { signposts: { near: number[] } }).signposts.near,
+  );
+  expect(near.length).toBeGreaterThan(0);
   // The readout names the sign ahead (within 45 m, in front).
   const hint = page.locator('#signpost-hint');
   await expect(hint).toBeVisible();

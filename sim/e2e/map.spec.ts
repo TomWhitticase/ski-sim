@@ -273,11 +273,20 @@ test('airfields: runways and helipads on the map, in its key and the teleport li
   await expect(map.locator('.map-key-list li', { hasText: 'Runway, cleared' })).toBeAttached();
   await expect(map.locator('.map-key-list li', { hasText: 'Snow runway' })).toBeAttached();
   await expect(map.locator('.map-key-list li', { hasText: 'Helipad' })).toBeAttached();
-  // Zoomed in on the altiport (the map opens on you): runway shapes and its name.
+  await expect(map.locator('.map-key-list li', { hasText: 'Airfield' })).toBeAttached();
+  await expect(map.locator('.map-key-list li', { hasText: 'Heliport' })).toBeAttached();
   const canvas = map.locator('canvas');
   const box = (await canvas.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  // The whole area: plane and H badges, as on the minimap.
   for (let i = 0; i < 6; i++) {
+    await page.mouse.wheel(0, 300);
+    await page.waitForTimeout(80);
+  }
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: 'test-results/views/world-map-airfield-badges.png' });
+  // Zoomed in on the altiport (the map opens on you): runway shapes and its name.
+  for (let i = 0; i < 12; i++) {
     await page.mouse.wheel(0, -300);
     await page.waitForTimeout(80);
   }
