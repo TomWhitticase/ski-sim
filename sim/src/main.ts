@@ -177,6 +177,7 @@ import {
 } from './ui/labels';
 import { LAST_RESORT_KEY, MainMenu, type ResortEntry, type StartChoice } from './ui/main-menu';
 import { SkiSetupMenu } from './ui/ski-setup-menu';
+import { loadSteering, saveSteering, type SteeringMode } from './controls/ski-steering';
 import { TimeMenu } from './ui/time-menu';
 import { WeatherMenu } from './ui/weather-menu';
 import { Minimap } from './ui/minimap';
@@ -384,6 +385,7 @@ async function main(): Promise<void> {
     announce?: boolean,
   ) => void = () => {};
   let changeBoard: (board: BoardSetup) => void = () => {};
+  let changeSteering: (mode: SteeringMode) => void = () => {};
   const skiSetup = new SkiSetupMenu(
     $('#opt-ski'),
     loadSetup(localStorage),
@@ -403,6 +405,13 @@ async function main(): Promise<void> {
         boardSetup = b;
         saveBoardSetup(localStorage, b);
         changeBoard(b);
+      },
+    },
+    {
+      mode: loadSteering(localStorage),
+      onChange: (mode) => {
+        saveSteering(localStorage, mode);
+        changeSteering(mode);
       },
     },
   );
@@ -962,6 +971,8 @@ async function main(): Promise<void> {
     registry.changed('discipline', announce);
   };
   changeBoard = (board) => ski.setBoardSetup(board);
+  ski.steering = loadSteering(localStorage);
+  changeSteering = (mode) => (ski.steering = mode);
   /** Y / the on-screen toggle: flip ski ↔ snowboard in place, momentum carried. */
   const toggleDiscipline = () => {
     discipline = discipline === 'snowboard' ? 'ski' : 'snowboard';

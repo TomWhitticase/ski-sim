@@ -20,7 +20,20 @@ import {
   type SkiWax,
   skiHandling,
 } from '../controls/ski-setup';
+import type { SteeringMode } from '../controls/ski-steering';
 import { fillRange, OptionsTab } from './options-hub';
+
+/** The steering switch (carving or arcade), shared by skis and board. */
+export interface SteeringOptions {
+  mode: SteeringMode;
+  onChange: (mode: SteeringMode) => void;
+}
+
+const STEERING_HINTS: Record<SteeringMode, string> = {
+  carve:
+    'Look where you want to go and the skis are edged round on their sidecut: commit to a turn and it carves, ask for more than the edge holds and it skids.',
+  arcade: 'The skis point where you look and swing round at once; every quick turn is a skid.',
+};
 
 /** Optional snowboard side of the setup tab (discipline switch + board settings). */
 export interface BoardOptions {
@@ -117,8 +130,14 @@ export function handlingScores(h: SkiHandling): { label: string; value: number }
     { label: 'Top speed', value: clamp01((h.maxSpeed - 18) / 22) },
     { label: 'Glide', value: clamp01(0.15 + (0.062 - h.snowFriction) / 0.03) },
     { label: 'Stability', value: clamp01(h.stableSpeed / 46) },
-    { label: 'Carving', value: clamp01((h.carveRate * h.hardGrip) / 4.6) },
-    { label: 'Quick turns', value: clamp01((h.turnRate * h.pivotRate * h.edgeRate) / 2) },
+    // Edge hold on hard snow (g): how hard a turn carves before it skids.
+    { label: 'Carving', value: clamp01(((h.carveGrip ?? 1.4) * h.hardGrip - 0.6) / 1.4) },
+    {
+      label: 'Quick turns',
+      value: clamp01(
+        (h.turnRate * h.pivotRate * h.edgeRate * Math.sqrt(17 / (h.sidecutRadius ?? 17))) / 2,
+      ),
+    },
     { label: 'Powder float', value: clamp01((0.11 - h.powderFriction) / 0.055) },
   ];
 }
@@ -145,17 +164,48 @@ export class SkiSetupMenu extends OptionsTab {
   private stanceEl?: HTMLElement;
   private boardPresetsEl?: HTMLElement;
   private boardBarsEl?: HTMLElement;
+  private steeringEl?: HTMLElement;
+  private steeringHint?: HTMLElement;
 
   constructor(
     el: HTMLElement,
     initial: SkiSetup,
     private readonly onChange: (setup: SkiSetup) => void,
     board?: BoardOptions,
+    private readonly steering?: SteeringOptions,
   ) {
     super(el);
     this.setup = { ...initial };
     this.board = board;
     const body = el.querySelector<HTMLElement>('.modal-body')!;
+
+    // Steering (carving or arcade): how A/D and the mouse turn you, skis or board.
+    if (steering) {
+      const field = section(body, 'Steering', 'setup-field steering-switch');
+      const options = document.createElement('div');
+      options.className = 'setup-options';
+      options.setAttribute('role', 'radiogroup');
+      for (const [value, label] of [
+        ['carve', 'Carving'],
+        ['arcade', 'Arcade steering'],
+      ] as const) {
+        const b = button('setup-option', label);
+        b.dataset.steering = value;
+        b.setAttribute('role', 'radio');
+        b.addEventListener('click', () => {
+          if (!this.steering || this.steering.mode === value) return;
+          this.steering.mode = value;
+          this.steering.onChange(value);
+          this.render();
+        });
+        options.append(b);
+      }
+      const hint = document.createElement('span');
+      hint.className = 'setup-hint';
+      field.append(options, hint);
+      this.steeringEl = options;
+      this.steeringHint = hint;
+    }
 
     // Discipline switch at the top (Ski / Snowboard), when snowboarding is wired in.
     if (board) {
@@ -308,6 +358,14 @@ export class SkiSetupMenu extends OptionsTab {
   }
 
   private render(): void {
+    if (this.steering) {
+      for (const b of this.steeringEl!.querySelectorAll<HTMLElement>('.setup-option')) {
+        const on = b.dataset.steering === this.steering.mode;
+        b.classList.toggle('selected', on);
+        b.setAttribute('aria-checked', String(on));
+      }
+      this.steeringHint!.textContent = STEERING_HINTS[this.steering.mode];
+    }
     if (this.board) {
       const snow = this.board.discipline === 'snowboard';
       this.skiBlock.hidden = snow;
