@@ -204,4 +204,13 @@ export const AO = {
   samples: 16,
   near: [0.4, 1.6] as [number, number],
   far: [60, 160] as [number, number],
+  /**
+   * Occlusion weaker than this is dropped (and the rest rescaled from it): reconstructed from
+   * depth, open snow at a grazing angle reads as a faint, grainy occlusion the denoise can't
+   * fully smooth, a screen-locked smudge like a dirty lens. Real contact shadow (under eaves,
+   * against walls, under a skier) is far stronger, so it survives.
+   */
+  floor: 0.2,
+  /** GTAO's render scale: full resolution keeps any residual grain at pixel size. */
+  resolution: 1,
 };
