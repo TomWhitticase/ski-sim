@@ -217,10 +217,14 @@ test('flying leaves your skier behind: F goes back to it, R skis from where you 
   // F: back in the skier, right where it was.
   await page.keyboard.press('KeyF');
   await expect.poll(mode).toBe('SKI');
-  const back = await hud(page);
+  // The mode label changes on the key press, the coordinates on the next frame: poll.
+  await expect
+    .poll(async () => {
+      const back = await hud(page);
+      return Math.max(Math.abs(back.lat - left.lat), Math.abs(back.lon - left.lon));
+    })
+    .toBeLessThan(0.00005);
   expect(await holdingController()).toBe(false);
-  expect(Math.abs(back.lat - left.lat)).toBeLessThan(0.00005);
-  expect(Math.abs(back.lon - left.lon)).toBeLessThan(0.00005);
   await expect(keys).toBeHidden();
 
   // R: the skier comes to you instead.

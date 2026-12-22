@@ -77,9 +77,9 @@ export const TERRAIN_DETAIL = {
   snowGrain: { strength: 0.12, freq: 4.3, fade: [4, 90] as [number, number] },
   /** Micro-relief on off-piste snow: two octaves of fBm lumps plus a ridged sastrugi term. */
   relief: {
-    lump: 0.5,
-    grain: 0.22,
-    sastrugi: 0.3,
+    lump: 0.28,
+    grain: 0.12,
+    sastrugi: 0.17,
     freq: [0.55, 1.9, 0.9] as const,
     /** Off-piste gets the full amount; groomed pistes keep a flat 0.15 of it. */
     offPiste: 0.85,
@@ -91,14 +91,14 @@ export const TERRAIN_DETAIL = {
   sparkle: { strength: 0.75, threshold: 0.82, freq: 9.0, fade: [4, 70] as [number, number] },
   /** Broad roughness variation so the snow glistens unevenly instead of reading as matte. */
   roughnessVary: { strength: 0.1, freq: 0.35 },
-  /** Blue-tinted shade in the hollows (the subsurface / sky-fill look). */
+  /** Blue-tinted shade in the hollows (the subsurface look; the sky light does most of it). */
   blueShade: {
-    strength: 0.22,
+    strength: 0.055,
     colour: [0.74, 0.82, 0.98] as const,
     fade: [20, 500] as [number, number],
   },
   /** Curvature ambient occlusion (Phase 2): darkens hollows near the camera, 1 = no AO. */
-  ao: { darken: 0.4, freq: 0.08, fade: [10, 700] as [number, number] },
+  ao: { darken: 0.15, freq: 0.08, fade: [10, 700] as [number, number] },
   /** Near-range aerial perspective (Phase 2): a faint sky tint over the mid-range so flat
    *  near snow lifts off a dead, depthless white. Kept subtle; set `strength` to 0 to drop. */
   aerial: {

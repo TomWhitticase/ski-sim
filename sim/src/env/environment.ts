@@ -10,11 +10,22 @@ import {
   HemisphereLight,
   Mesh,
   MeshBasicNodeMaterial,
+  type Renderer,
   type Scene,
   SphereGeometry,
   Vector3,
 } from 'three/webgpu';
 
+import {
+  CLEAR_FOG_DENSITY,
+  hazeShare,
+  hazeSunColour,
+  skyLightColours,
+  skyShare,
+  weatherFogDensity,
+} from '../render/look';
+import { aerialHaze, HazeUniforms } from './aerial-haze';
+import { SkyLight } from './sky-light';
 import { type SunPosition, sunPosition } from './sun-position';
 import { CLEAR, type Conditions } from './weather';
 
@@ -71,7 +82,7 @@ export function daylight(elevation: number) {
 const CLOUD_GREY = new Color(0xb4bac3);
 const CLOUD_DARK = new Color(0x7d848f);
 const WHITEOUT = new Color(0xdfe3e8);
-const FOG_CLEAR_DENSITY = 0.000011;
+const FOG_CLEAR_DENSITY = CLEAR_FOG_DENSITY;
 
 /** How the weather changes the light, sky and haze. Pure, so it's unit-tested. */
 export interface WeatherLook {
@@ -145,6 +156,10 @@ export class Environment {
   private readonly domeOpacity = uniform(0);
   private weather: Conditions = CLEAR;
   private sunlit = 1;
+  /** The aerial haze (the scene's fog node) follows these. */
+  private readonly haze = new HazeUniforms();
+  /** Ambient light from an image of the sky, by day under a clear sky (null: hemisphere only). */
+  private readonly skyImage: SkyLight | null;
 
   constructor(
     scene: Scene,
@@ -153,6 +168,8 @@ export class Environment {
     private readonly lon: number,
     /** Shadow budget (`render/quality.ts`): map size, cascades, how far they reach (m). */
     shadows = { mapSize: 2048, cascades: 3, distance: 30_000 },
+    /** For the sky light's bake; without one, the hemisphere light alone lights the shade. */
+    renderer?: Renderer,
   ) {
     this.sun = sunPosition(time, lat, lon);
 
@@ -206,8 +223,11 @@ export class Environment {
     scene.add(sunLight, sunLight.target);
     scene.add(this.skyLight);
 
-    // Thin aerial haze so distant ranges fade toward the horizon colour.
+    // Aerial perspective (`aerial-haze.ts`): blue, height-thinned haze on a clear day, the
+    // weather's exp² fog on top. `fog` keeps the colour and density it's built from.
     scene.fog = this.fog;
+    scene.fogNode = aerialHaze(this.haze);
+    this.skyImage = renderer ? new SkyLight(renderer, scene) : null;
     this.setTime(time);
   }
 
@@ -255,6 +275,23 @@ export class Environment {
       .lerp(FOG_DUSK, light.dusk * 0.6 * (1 - look.grey))
       .lerp(night, look.grey);
     this.fog.density = look.fogDensity;
+    const share = hazeShare(look.grey);
+    const sun = sunDirection(this.sun);
+    this.haze.share.value = share;
+    this.haze.fogDensity.value = weatherFogDensity(look.fogDensity, share);
+    this.haze.colour.value.copy(this.fog.color);
+    this.haze.sunDir.value.copy(sun);
+    this.haze.sunColour.value.setRGB(...hazeSunColour(this.sun.elevation)).multiplyScalar(look.sun);
+    if (this.skyImage) {
+      // By day under a clear sky the shade is lit by the sky's image; the hemisphere light
+      // keeps night (moonlight) and weather (flat light) as they were.
+      const image = skyShare(this.sun.elevation, look.grey);
+      this.skyImage.share = image * light.ambient * look.ambient;
+      this.skyLight.intensity *= 1 - image;
+      const c = this.sunLight.color;
+      const i = this.sunLight.intensity;
+      this.skyImage.set(sun, skyLightColours(this.sun.elevation, [c.r * i, c.g * i, c.b * i]));
+    }
     this.floodlights.value = light.floodlights;
     this.windowLight.value = light.dark;
     // Luminous piste lines: mostly how dark it is, with a smaller boost from fog/overcast so
@@ -272,9 +309,11 @@ export class Environment {
       .lerp(this.fog.color, smoothstep(2000, 200, this.weather.visibility));
   }
 
-  update(camera: Camera): void {
+  /** Per frame: the sky follows the camera; the sky light re-bakes if the sky has changed. */
+  update(camera: Camera, dt = 0): void {
     this.sky.position.copy(camera.position);
     this.dome.position.copy(camera.position);
+    this.skyImage?.update(dt);
   }
 
   private readonly cloudTint = new Color();

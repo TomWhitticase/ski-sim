@@ -1,9 +1,11 @@
 // Measures load time and steady-state fps at a few camera poses against the running dev
 // server (pnpm dev). Usage: pnpm perf [--headed] [--only name,name] [--mobile]
-// [--glass full|light|tint] [--hub]
+// [--glass full|light|tint] [--hub] [--graphics fast|default|fancy] [--uncapped]
 //   --mobile  an iPhone 14 on its side (touch, the phone's quality settings and HUD)
 //   --glass   the interface glass strength (default: the device's)
 //   --hub     with the Options hub open over the world (the most glass on screen)
+//   --graphics a graphics preset for every pose (`?graphics=`; default: the saved/Default one)
+//   --uncapped no vsync or frame-rate cap, so fps above 60 compares GPU cost
 import { chromium, devices } from '@playwright/test';
 
 const POSES = {
@@ -60,10 +62,18 @@ const only = arg('--only')?.split(',') ?? null;
 const mobile = process.argv.includes('--mobile');
 const glass = arg('--glass');
 const hub = process.argv.includes('--hub');
+const preset = arg('--graphics');
+const uncapped = process.argv.includes('--uncapped');
 
 const browser = await chromium.launch({
   headless: !process.argv.includes('--headed'),
-  args: ['--enable-gpu', '--enable-unsafe-webgpu', '--use-angle=metal', '--ignore-gpu-blocklist'],
+  args: [
+    '--enable-gpu',
+    '--enable-unsafe-webgpu',
+    '--use-angle=metal',
+    '--ignore-gpu-blocklist',
+    ...(uncapped ? ['--disable-gpu-vsync', '--disable-frame-rate-limit'] : []),
+  ],
 });
 const { userAgent, isMobile, hasTouch, deviceScaleFactor } = devices['iPhone 14'];
 const page = await browser.newPage(
@@ -92,7 +102,10 @@ for (const [name, query] of Object.entries(POSES)) {
     [weather, glass],
   );
   const start = Date.now();
-  await page.goto(`http://localhost:${process.env.SIM_PORT ?? 5173}/?${query}`);
+  // A link naming no resort opens the menu: the poses are of the 3 Vallées unless they say.
+  const resort = query.includes('resort=') ? '' : 'resort=les-3-vallees&';
+  const q = `${resort}${query}${preset ? `&graphics=${preset}` : ''}`;
+  await page.goto(`http://localhost:${process.env.SIM_PORT ?? 5173}/?${q}`);
   await page.waitForFunction(() => (window.__sim?.frames ?? 0) > 0, null, { timeout: 90_000 });
   const firstFrame = Date.now() - start;
   await page.evaluate(() => document.body.classList.add('flying'));

@@ -106,6 +106,8 @@ import {
 } from './resort/manifest';
 import { createNormalTexture } from './terrain/normals';
 import { AdaptiveResolution } from './render/adaptive-resolution';
+import { aoStrength, lookEffects } from './render/look';
+import { PostFx } from './render/post';
 import { qualityFor } from './render/quality';
 import { Terrain } from './terrain/terrain';
 import { createTerrainMaterial } from './terrain/terrain-material';
@@ -421,11 +423,16 @@ async function main(): Promise<void> {
   };
   // Graphics (Options → Graphics): the preset/options are persisted at once; terrain detail
   // is baked into the terrain material at load, so "Apply & reload" reloads into the current
-  // area (the saved pose restores the position).
+  // area (the saved pose restores the position). The screen effects apply at once
+  // (`applyLook`, set once the renderer exists).
+  let applyLook = () => {};
   const graphicsMenu = new GraphicsMenu(
     $('#opt-graphics'),
     graphicsMobile,
-    () => saveGraphics(localStorage),
+    () => {
+      saveGraphics(localStorage);
+      applyLook();
+    },
     () => {
       const url = new URL(location.href);
       const here = localStorage.getItem(LAST_RESORT_KEY);
@@ -654,9 +661,16 @@ async function main(): Promise<void> {
 
   const canvas = $<HTMLCanvasElement>('#scene');
   // WebGPU where there is one, WebGL 2 otherwise (most phones): three picks the backend.
+  // The screen effects (`render/look.ts`): with a post pipeline the scene pass does its own
+  // MSAA (or none, under GTAO + SMAA), so the canvas is only multisampled without one.
+  const postAtStart = lookEffects(graphics, {
+    mobile: graphicsMobile,
+    webgpu: true,
+    antialias: quality.antialias,
+  }).post;
   const renderer = new WebGPURenderer({
     canvas,
-    antialias: quality.antialias,
+    antialias: quality.antialias && !postAtStart,
     reversedDepthBuffer: true,
     forceWebGL: params.get('webgl') === '1',
   });
@@ -679,11 +693,25 @@ async function main(): Promise<void> {
   if (manifest.timezone) SIM_DAY.utcOffsetHours = manifest.timezone.utcOffsetHours;
   const clock = loadTime(localStorage, SIM_DAY.startTime);
   const { lat: originLat, lon: originLon } = manifest.origin;
-  const environment = new Environment(scene, simDate(clock.seconds), originLat, originLon, {
-    mapSize: quality.shadowMapSize,
-    cascades: quality.shadowCascades,
-    distance: quality.shadowDistance,
-  });
+  const environment = new Environment(
+    scene,
+    simDate(clock.seconds),
+    originLat,
+    originLon,
+    {
+      mapSize: quality.shadowMapSize,
+      cascades: quality.shadowCascades,
+      distance: quality.shadowDistance,
+    },
+    renderer,
+  );
+  const webgpu = !!(renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend;
+  const post = new PostFx(renderer, scene, camera, quality.antialias && !postAtStart);
+  applyLook = () =>
+    post.configure(
+      lookEffects(graphics, { mobile: graphicsMobile, webgpu, antialias: quality.antialias }),
+    );
+  applyLook();
   const forestDistance = FOREST_DRAW_DISTANCE * quality.forestDistance;
   const presets = () => dayPresets((t) => sunPosition(simDate(t), originLat, originLon).elevation);
   /** The clock was set (time menu, weather menu): move the sun, save, tell a party. */
@@ -2546,7 +2574,7 @@ async function main(): Promise<void> {
       timeMenu.sync();
       showClock();
     }
-    environment.update(camera);
+    environment.update(camera, dt);
     // The weather where the camera is: refreshed a few times a second, gusting every frame.
     weatherClock += dt;
     if (weather.day && weatherClock - weatherChecked > 0.25) {
@@ -2593,6 +2621,7 @@ async function main(): Promise<void> {
     skydiver.air = air;
     environment.setWeather(conditions, sunlitAt(conditions.cloud, weatherClock));
     const light = daylight(environment.sun.elevation);
+    post.occlusion = aoStrength(light.day);
     weatherFx.update(
       dt,
       camera.position,
@@ -2639,7 +2668,7 @@ async function main(): Promise<void> {
         }),
       );
     }
-    renderer.render(scene, camera);
+    post.render(); // the scene, through the screen effects if any (render/post.ts)
     if (screenshotPending) {
       screenshotPending = false;
       const pose = currentPose();

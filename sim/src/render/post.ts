@@ -1,0 +1,163 @@
+import { ao } from 'three/addons/tsl/display/GTAONode.js';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
+import { smaa } from 'three/addons/tsl/display/SMAANode.js';
+import {
+  dot,
+  float,
+  mix,
+  pass,
+  pow,
+  renderOutput,
+  uniform,
+  smoothstep,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import {
+  type Camera,
+  type Node,
+  RenderPipeline,
+  type Scene,
+  type WebGPURenderer,
+} from 'three/webgpu';
+
+import { CAMERA } from '../config';
+import { AO, BLOOM, GRADE, type LookEffects } from './look';
+
+/**
+ * The screen effects (`lookEffects`): with none, `render()` is the plain
+ * `renderer.render(scene, camera)` (MSAA from the renderer), exactly as before. Otherwise one
+ * `RenderPipeline`: the scene pass (single-sampled with AO, which can't read a multisampled
+ * depth), GTAO at half resolution with its edge-aware denoise, a bloom fed only by what's far
+ * brighter than sunlit snow, the colour grade, then tone mapping and sRGB, the vignette and
+ * SMAA. Everything draws to the canvas, so F2 screenshots get the finished image. `configure`
+ * rebuilds it live (Options → Graphics).
+ */
+export class PostFx {
+  private pipeline: RenderPipeline | null = null;
+  private effects: LookEffects | null = null;
+  /** The passes' own render targets, freed when the pipeline is rebuilt. */
+  private disposables: { dispose(): void }[] = [];
+  /** 0..1 × the ambient occlusion (`aoStrength`: lighter in the dark, where lamps light). */
+  private readonly aoStrength = uniform(1);
+
+  constructor(
+    private readonly renderer: WebGPURenderer,
+    private readonly scene: Scene,
+    private readonly camera: Camera,
+    /** The canvas is multisampled (the renderer was made with `antialias`). */
+    private readonly canvasMsaa: boolean,
+  ) {}
+
+  configure(effects: LookEffects): void {
+    const e = this.effects;
+    if (
+      e &&
+      e.post === effects.post &&
+      e.ao === effects.ao &&
+      e.bloom === effects.bloom &&
+      e.grade === effects.grade &&
+      e.smaa === effects.smaa &&
+      e.samples === effects.samples
+    )
+      return;
+    this.effects = { ...effects };
+    this.pipeline?.dispose();
+    for (const d of this.disposables) d.dispose();
+    this.disposables = [];
+    // No effects but MSAA wanted on a canvas made without it (the effects were switched off
+    // live): a pipeline of just the multisampled scene pass.
+    const msaaOnly = !effects.post && effects.samples > 0 && !this.canvasMsaa;
+    this.pipeline = effects.post || msaaOnly ? this.build(effects) : null;
+  }
+
+  /** How strongly the AO darkens (0..1), e.g. from the daylight. */
+  set occlusion(strength: number) {
+    this.aoStrength.value = strength;
+  }
+
+  render(): void {
+    if (this.pipeline) this.pipeline.render();
+    else this.renderer.render(this.scene, this.camera);
+  }
+
+  private build(effects: LookEffects): RenderPipeline {
+    const scenePass = pass(this.scene, this.camera, { samples: effects.samples });
+    this.disposables.push(scenePass);
+    let colour: Node<'vec3'> = scenePass.getTextureNode('output').rgb;
+    if (effects.ao) {
+      // Normals from the depth buffer, not an MRT normal target: transparent things (snow
+      // flakes, glass, the guide beam) write no depth but would write their normals, and
+      // GTAO then outlined every flake's quad. Only what's in the depth buffer occludes.
+      const depth = scenePass.getTextureNode('depth');
+      // The types want a node; null is documented (and used) as "reconstruct from depth".
+      const fromDepth = null as unknown as Node;
+      const gtao = ao(depth, fromDepth, this.camera);
+      gtao.resolutionScale = 0.5;
+      gtao.radius.value = AO.radius;
+      gtao.distanceExponent.value = 1;
+      gtao.thickness.value = AO.thickness;
+      gtao.scale.value = AO.scale;
+      gtao.samples.value = AO.samples;
+      // Raw GTAO is a per-pixel noise pattern meant to be denoised (edge-aware).
+      const smoothed = denoise(gtao.getTextureNode(), depth, fromDepth, this.camera);
+      this.disposables.push(gtao, smoothed);
+      // Reversed depth: the sky is 0, and the view distance is near / depth.
+      const dist = float(CAMERA.near).div(depth.r.max(1e-9));
+      const reach = smoothstep(AO.far[1], AO.far[0], dist)
+        .mul(smoothstep(AO.near[0], AO.near[1], dist))
+        .mul(this.aoStrength);
+      const occlusion = depth.r
+        .lessThan(1e-7)
+        .select(float(1), mix(float(1), (smoothed as unknown as Node<'vec4'>).r, reach));
+      colour = colour.mul(occlusion as Node<'float'>);
+    }
+    if (effects.bloom) {
+      // The sun's disc is thousands of times brighter than snow: clamp what feeds the bloom,
+      // or it spreads a milky veil over the whole frame.
+      const glow = bloom(
+        vec4(colour.min(vec3(BLOOM.clamp)), 1),
+        BLOOM.strength,
+        BLOOM.radius,
+        BLOOM.threshold,
+      );
+      this.disposables.push(glow);
+      colour = colour.add(glow.rgb);
+    }
+    if (effects.grade) colour = grade(colour);
+    // Display-referred from here: tone map and encode, then the vignette and anti-aliasing.
+    let display = renderOutput(vec4(colour, 1)).rgb;
+    if (effects.grade) {
+      const r = uv().sub(0.5).mul(vec2(1.6, 1)).length();
+      display = display.mul(
+        smoothstep(1.05, 0.35, r)
+          .mul(GRADE.vignette)
+          .add(1 - GRADE.vignette),
+      );
+    }
+    let out: Node = vec4(display, 1);
+    if (effects.smaa) {
+      const aa = smaa(out);
+      this.disposables.push(aa);
+      out = aa;
+    }
+    const pipeline = new RenderPipeline(this.renderer, out);
+    pipeline.outputColorTransform = false;
+    return pipeline;
+  }
+}
+
+/** The grade (`GRADE`), in linear light before tone mapping. */
+function grade(c: Node<'vec3'>): Node<'vec3'> {
+  const lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  const saturated = mix(vec3(lum), c, GRADE.saturation);
+  const w = smoothstep(0.02, 0.6, lum);
+  const [sr, sg, sb] = GRADE.shadows;
+  const [hr, hg, hb] = GRADE.highlights;
+  const toned: Node<'vec3'> = saturated.mul(mix(vec3(sr, sg, sb), vec3(hr, hg, hb), w));
+  // Contrast in log space about 0.18.
+  return pow(toned.max(1e-5).div(0.18), float(GRADE.contrast)).mul(0.18) as Node<'vec3'>;
+}

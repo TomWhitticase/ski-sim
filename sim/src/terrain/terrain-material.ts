@@ -54,7 +54,8 @@ const HOLE_EDGE_DIP = 40;
 // So when that detail is active it's suppressed near the camera and kept only mid-range.
 /** Close-range snow texture: tile sizes (m) and the distance it fades out over. */
 const DETAIL_TILES = [9, 1.7];
-const DETAIL_STRENGTH = [0.22, 0.14];
+// Half its old strength: at mid range the tiling map read as blotches (the look overhaul).
+const DETAIL_STRENGTH = [0.11, 0.07];
 const DETAIL_FADE: [number, number] = [40, 400];
 let snowDetailTexture: Texture | null = null;
 
@@ -297,8 +298,10 @@ export function createTerrainMaterial(
   }
   material.normalNode = transformNormalToView(shadingNormal);
 
+  // Snow's albedo barely varies: a strong grey/blue breakup painted in read as dirt and
+  // camouflage at 50-500 m. The blue of shade comes from the sky light (`env/sky-light.ts`).
   const snow = mix(
-    mix(SNOW, SNOW_SHADED, breakup.mul(0.5).add(0.5).mul(0.35)),
+    mix(SNOW, SNOW_SHADED, breakup.mul(0.5).add(0.5).mul(0.1)),
     GLACIER_SNOW,
     ice.mul(0.55),
   );
