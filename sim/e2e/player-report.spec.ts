@@ -238,6 +238,13 @@ const ANGLES = {
   above: [0.3, 0.01, 4.2, 0.6, 50],
   head: [0.35, -1.0, 1.55, 1.35, 40],
   hands: [0.9, -1.1, 1.1, 0.8, 45],
+  // Close-ups of the hands and joints from several sides (the hand/joint audit).
+  'hands-left': [-0.9, -1.1, 1.1, 0.8, 45],
+  'hands-behind': [0.7, 1.0, 1.35, 0.9, 45],
+  'hands-top': [0.3, -0.45, 1.95, 0.85, 50],
+  elbow: [1.05, 0.25, 1.3, 1.05, 40],
+  knees: [0.75, -0.85, 0.75, 0.5, 45],
+  'knees-side': [1.15, 0.05, 0.6, 0.45, 45],
   boots: [0.7, -0.9, 0.45, 0.18, 45],
   far: [6, -6, 2.5, 0.85, 50],
 } as const;
@@ -299,7 +306,9 @@ async function filmstrip(
           sideslip: +s.contact.sideslip.toFixed(2), airborne: s.airborne,
           rollDeg: +(st.left.roll * 57.3).toFixed(1), crouch: +st.crouch.toFixed(2),
           turnRate: +s.turnRate.toFixed(2), twistDeg: +(st.twist * 57.3).toFixed(1),
-          plant: s.plantTime ? s.plantTime.map((t) => +t.toFixed(2)) : null }; })()`,
+          plant: s.motion ? s.motion.plant.map((t) => +t.toFixed(2)) : null,
+          absorb: s.motion ? +s.motion.absorb.toFixed(3) : null,
+          counterDeg: s.motion ? +(s.motion.counter * 57.3).toFixed(1) : null }; })()`,
       ),
     );
   }
@@ -351,8 +360,14 @@ test('standing still', async ({ page }) => {
     'front',
     'three-quarter',
     'head',
-    'hands',
     'boots',
+    'hands',
+    'hands-left',
+    'hands-behind',
+    'hands-top',
+    'elbow',
+    'knees',
+    'knees-side',
   ]);
 });
 
@@ -362,13 +377,20 @@ test('straight run and tuck', async ({ page }) => {
   await page.waitForTimeout(500);
   await asPlayed(page, 'straight');
   await pr(page, 'pr.freeze()');
-  await shoot(page, 'straight', ['behind', 'side', 'front', 'three-quarter']);
+  await shoot(page, 'straight', ['behind', 'side', 'front', 'three-quarter', 'hands', 'knees']);
   await pr(page, 'pr.unfreeze()');
   await page.keyboard.press('ControlLeft');
   await page.waitForTimeout(700);
   await asPlayed(page, 'tuck');
   await pr(page, 'pr.freeze()');
-  await shoot(page, 'tuck', ['side', 'front', 'three-quarter']);
+  await shoot(page, 'tuck', [
+    'side',
+    'front',
+    'three-quarter',
+    'hands',
+    'hands-left',
+    'knees-side',
+  ]);
 });
 
 for (const [name, key] of [
@@ -381,7 +403,20 @@ for (const [name, key] of [
     await hold(page, [key], 650);
     await asPlayed(page, name);
     await pr(page, 'pr.freeze()');
-    await shoot(page, name, ['behind', 'front', 'three-quarter', 'side', 'left', 'hands']);
+    await shoot(page, name, [
+      'behind',
+      'front',
+      'three-quarter',
+      'side',
+      'left',
+      'hands',
+      'hands-left',
+      'hands-behind',
+      'hands-top',
+      'elbow',
+      'knees',
+      'knees-side',
+    ]);
     await release(page, [key]);
   });
 }
@@ -393,7 +428,7 @@ test('pole plant moment (edge change)', async ({ page }) => {
   await release(page, ['KeyD']);
   await hold(page, ['KeyA']);
   await pr(page, 'pr.freezeWhen("ski.contact.edge > 0.2", 4000)');
-  await shoot(page, 'plant', ['front', 'three-quarter', 'left']);
+  await shoot(page, 'plant', ['front', 'three-quarter', 'left', 'hands', 'hands-left']);
   await release(page, ['KeyA']);
 });
 
@@ -403,7 +438,7 @@ test('snowplough', async ({ page }) => {
   await hold(page, ['ShiftLeft'], 900);
   await asPlayed(page, 'plough');
   await pr(page, 'pr.freeze()');
-  await shoot(page, 'plough', ['front', 'three-quarter', 'behind', 'boots']);
+  await shoot(page, 'plough', ['front', 'three-quarter', 'behind', 'boots', 'hands', 'knees']);
   await release(page, ['ShiftLeft']);
 });
 
@@ -415,7 +450,15 @@ test('hockey stop', async ({ page }) => {
   await page.waitForTimeout(120);
   await asPlayed(page, 'hockey');
   await pr(page, 'pr.freeze()');
-  await shoot(page, 'hockey', ['front', 'three-quarter', 'behind', 'side']);
+  await shoot(page, 'hockey', [
+    'front',
+    'three-quarter',
+    'behind',
+    'side',
+    'hands',
+    'hands-left',
+    'knees',
+  ]);
   await release(page, ['KeyS']);
 });
 
@@ -423,11 +466,11 @@ test('skating and double-poling on the flat', async ({ page }) => {
   await enter(page, FLAT);
   await hold(page, ['KeyW'], 1500);
   await pr(page, 'pr.freezeWhen("Math.sin(ski.stance.skatePhase) > 0.9")');
-  await shoot(page, 'skate', ['front', 'side', 'three-quarter', 'behind']);
+  await shoot(page, 'skate', ['front', 'side', 'three-quarter', 'behind', 'hands', 'knees']);
   await pr(page, 'pr.unfreeze()');
   await page.waitForTimeout(4000); // fast enough to double-pole
   await pr(page, 'pr.freezeWhen("ski.stance.polePhase > 0.2 && ski.stance.polePhase < 0.9")');
-  await shoot(page, 'pole', ['side', 'three-quarter']);
+  await shoot(page, 'pole', ['side', 'three-quarter', 'hands', 'elbow']);
   await release(page, ['KeyW']);
 });
 
@@ -436,7 +479,7 @@ test('climbing (herringbone)', async ({ page }) => {
   await hold(page, ['KeyW'], 2500);
   await asPlayed(page, 'climb');
   await pr(page, 'pr.freeze()');
-  await shoot(page, 'climb', ['side', 'three-quarter', 'behind']);
+  await shoot(page, 'climb', ['side', 'three-quarter', 'behind', 'hands']);
   await release(page, ['KeyW']);
 });
 
@@ -444,7 +487,7 @@ test('jump, flip and crash', async ({ page }) => {
   await enter(page, FLAT);
   await launch(page, 90, 6, 90, 4);
   await pr(page, 'pr.freezeWhen("ski.airborne && ski.velocity.y < 0.5")');
-  await shoot(page, 'air', ['side', 'three-quarter', 'front']);
+  await shoot(page, 'air', ['side', 'three-quarter', 'front', 'hands']);
   await pr(page, 'pr.unfreeze()');
   await page.waitForTimeout(2500);
   // A backflip, frozen side-on at 160°.
@@ -522,7 +565,7 @@ test('on a chairlift', async ({ page }) => {
   await page.waitForTimeout(500);
   await asPlayed(page, 'chair');
   await pr(page, 'pr.freeze()');
-  await shoot(page, 'chair', ['three-quarter', 'side', 'front', 'behind']);
+  await shoot(page, 'chair', ['three-quarter', 'side', 'front', 'behind', 'hands', 'knees']);
 });
 
 test('in a gondola', async ({ page }) => {
@@ -538,6 +581,9 @@ test('in a gondola', async ({ page }) => {
   await release(page, ['KeyW']);
   await page.waitForTimeout(800);
   await asPlayed(page, 'gondola');
+  await pr(page, 'pr.freeze()');
+  await shoot(page, 'gondola', ['hands', 'hands-left', 'knees']);
+  await pr(page, 'pr.unfreeze()');
   await page.keyboard.press('KeyV');
   await page.waitForTimeout(800);
   await page.screenshot({ path: `${OUT}/gondola-fp__game.png` });
@@ -550,7 +596,7 @@ test('paraglider', async ({ page }) => {
   await asPlayed(page, 'glider');
   await pr(page, 'pr.freeze()');
   await pr(page, 'pr.target = "glider.pilot.root"');
-  await shoot(page, 'glider', ['three-quarter', 'side', 'front']);
+  await shoot(page, 'glider', ['three-quarter', 'side', 'front', 'hands', 'hands-left', 'elbow']);
 });
 
 test('snowmobile', async ({ page }) => {
@@ -561,7 +607,7 @@ test('snowmobile', async ({ page }) => {
   await asPlayed(page, 'sled');
   await pr(page, 'pr.freeze()');
   await pr(page, 'pr.target = "sled.rider.root"');
-  await shoot(page, 'sled', ['three-quarter', 'side', 'front']);
+  await shoot(page, 'sled', ['three-quarter', 'side', 'front', 'hands', 'hands-top', 'knees']);
   await release(page, ['KeyW', 'KeyD']);
 });
 
@@ -571,7 +617,14 @@ test('flying the drone (pilot pose)', async ({ page }) => {
   await page.keyboard.press('KeyF');
   await page.waitForTimeout(1500);
   await pr(page, 'pr.freeze()');
-  await shoot(page, 'drone-pilot', ['three-quarter', 'front', 'head']);
+  await shoot(page, 'drone-pilot', [
+    'three-quarter',
+    'front',
+    'head',
+    'hands',
+    'hands-left',
+    'hands-top',
+  ]);
 });
 
 // ------------------------------------------------------------------------------------------
