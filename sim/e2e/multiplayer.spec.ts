@@ -156,6 +156,12 @@ test('host and guest see each other skiing, on the host clock', async ({ context
     ['KeyP', 'glide', 'glide'],
     ['KeyF', 'glide', 'fly'],
   ] as const) {
+    if (key === 'KeyP') {
+      // A wing needs ~18 km/h to launch off the snow: drive the sled up to speed first.
+      await host.keyboard.down('KeyW');
+      await host.waitForTimeout(2500);
+      await host.keyboard.up('KeyW');
+    }
     await host.keyboard.press(key);
     await expect.poll(() => sim(guest, (s) => s.multiplayer.debug.modes[0])).toBe(mode);
     await guest.waitForTimeout(300);

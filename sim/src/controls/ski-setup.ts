@@ -172,6 +172,13 @@ export interface SkiHandling {
   turnRate: number;
   pivotRate: number;
   edgeRate: number;
+  /**
+   * Carving (see `carveCurvature`): the sidecut radius (m) an edged ski bends to, and the
+   * sideways grip (g) its edge holds on hard snow before tune and snow (`carveAccel`).
+   * Optional for older handling objects: All-mountain values then.
+   */
+  sidecutRadius?: number;
+  carveGrip?: number;
   /** W's low-speed push (m/s², m/s); skis skate at `SKI.pushAccel` / `pushMaxSpeed`. */
   pushAccel?: number;
   pushMaxSpeed?: number;
@@ -188,6 +195,8 @@ export const BASE_HANDLING = {
   /** Speed cap is this far above the stable speed, but never past the absolute cap. */
   maxSpeedMargin: 10,
   maxSpeed: 40,
+  /** Carving grip on hard snow (g) for the reference ski with sharp edges. */
+  carveGrip: 1.4,
 };
 
 const REF = DEFAULT_SETUP;
@@ -229,6 +238,9 @@ export function skiHandling(s: SkiSetup): SkiHandling {
     turnRate: length ** -0.8 * radius ** -0.3 * (1 + 0.3 * rockerDelta) * (1 + 0.03 * s.mount),
     pivotRate: length ** -1 * waist ** -0.2 * (1 + 0.5 * rockerDelta) * (1 + 0.04 * s.mount),
     edgeRate: waist ** -0.8 * (1 + 0.15 * stiff),
+    // The real sidecut: radius ≈ sidecut · cos(edge). A longer edge holds a little more.
+    sidecutRadius: s.radius,
+    carveGrip: B.carveGrip * length ** 0.5,
   };
 }
 

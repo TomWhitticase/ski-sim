@@ -29,6 +29,7 @@ import {
 } from './discipline';
 import { type BoardGeometry, boardFeet, boardGeometry } from './board-stance';
 import { initialStance, type Stance, updateStance } from './ski-stance';
+import { carveIntent, keyTurnRate, STEER, type SteeringMode } from './ski-steering';
 import type { SnowContact } from '../fx/intensity';
 
 export const EYE_HEIGHT = 1.7;
@@ -36,7 +37,9 @@ export const EYE_HEIGHT = 1.7;
 const CROUCH_DROP = 0.6;
 /** Slower than this, skating strides are really steps, so they sound like steps (m/s). */
 const WALK_MAX = 2.5;
-const TURN_RATE = 1.8; // rad/s with A/D
+const TURN_RATE = STEER.turnRate; // rad/s with A/D (arcade steering)
+/** Carving only on slopes up to this steep; on a halfpipe's walls the skis are swung. */
+const CARVE_MAX_SLOPE = Math.cos((40 * Math.PI) / 180);
 /** How fast A/D swing the skis while S holds the upper body (rad/s). */
 const PIVOT_RATE = 3.5;
 /** How quickly the skis swing back under you when S is released (1/s). */
@@ -65,7 +68,9 @@ const RIDING_FEET = { left: { ...RIDING_STANCE.left }, right: { ...RIDING_STANCE
 export type SkiCamera = 'first-person' | 'chase';
 
 /**
- * Ski mode: mouse looks and steers (skis point where you look), A/D also turn,
+ * Ski mode: mouse looks and steers, A/D also turn. With carving steering (default) you look
+ * where you want to go and the skis are edged round on their sidecut (`ski-steering.ts`);
+ * with arcade steering the skis point where you look. Either way
  * W skates, Ctrl toggles a tuck, Shift snowploughs, Space jumps, V swaps camera.
  * Holding S locks the upper body to where you face and lets A/D swing just the skis,
  * e.g. sideways across your path for a hockey stop. [ and ] lean forward and back; in
@@ -87,6 +92,8 @@ export class SkiControls {
   private boardGeo: BoardGeometry = boardGeometry(DEFAULT_BOARD_SETUP);
   /** On a board, W is pushing with the back foot out of its binding (see `boardPushes`). */
   pushing = false;
+  /** Carving (edge and sidecut turn you) or arcade (skis point where you look). */
+  steering: SteeringMode = 'carve';
 
   private readonly state: SkiState = {
     position: new Vector3(),
@@ -214,6 +221,7 @@ export class SkiControls {
     this.state.takeoffPitch = this.state.pitch;
     this.state.pitchRate = 0;
     this.state.crash = 0;
+    this.state.edge = 0;
     this.flip = 0;
     this.tucked = false;
     this.prevVelocity.copy(this.state.velocity);
@@ -324,6 +332,23 @@ export class SkiControls {
     this.look.apply(input, (80 * Math.PI) / 180);
     const turn = input.turn;
     const pivot = input.down('KeyS');
+    // Carving steering, on the snow and off the walls (in the air, on a rail, climbing or
+    // walking the skis are swung where you look, as with arcade steering). S and the touch
+    // hockey stop swing the skis themselves either way.
+    const feet = this.state.position;
+    surfaceNormal(this.terrain, feet.x, feet.z, this.normal);
+    const groomed = this.terrain.groomed?.(feet.x, feet.z) ?? true;
+    const speedNow = this.state.velocity.length();
+    const carving =
+      this.steering === 'carve' &&
+      !pivot &&
+      input.hockey === 0 &&
+      !this.crashed &&
+      !this.state.airborne &&
+      !this.state.rail &&
+      !this.state.climbing &&
+      this.normal.y > CARVE_MAX_SLOPE &&
+      !(this.terrain.paved?.(feet.x, feet.z) ?? false);
     // Q / E lean forward / back (flips in the air); E at a lift boards it instead (main).
     // [ and ] still work, and the touch buttons send them.
     const leanForward = input.down('KeyQ') || input.down('BracketLeft');
@@ -353,12 +378,21 @@ export class SkiControls {
         this.skiYaw + turn * PIVOT_RATE * this.handling.pivotRate * dt - this.look.yaw,
       );
       this.skiYaw = this.look.yaw + Math.max(-MAX_TWIST, Math.min(MAX_TWIST, twist));
+    } else if (carving) {
+      // Look where you want to go: A/D swing the view no faster than the skis can carve,
+      // and the physics edges the skis round toward it (below).
+      this.look.yaw += turn * keyTurnRate('carve', speedNow, this.handling, groomed) * dt;
     } else {
       this.look.yaw += turn * TURN_RATE * this.handling.turnRate * dt;
       const twist = wrapAngle(this.skiYaw - this.look.yaw);
       this.skiYaw = this.look.yaw + twist * Math.exp(-REALIGN_RATE * dt);
     }
     if (!this.crashed) this.state.yaw = this.skiYaw;
+    // While carving, the gap to where you look is turn still to come, not a twist: the body
+    // stays square to the skis except for the part being pivoted round (`skid`).
+    const steer = carving
+      ? carveIntent(wrapAngle(this.look.yaw - this.skiYaw), speedNow, this.handling, groomed)
+      : undefined;
 
     const plough = input.down('ShiftLeft', 'ShiftRight');
     if (input.wasPressed('ControlLeft', 'ControlRight')) this.tucked = !this.tucked;
@@ -404,13 +438,14 @@ export class SkiControls {
         jump: input.wasPressed('Space') && !this.state.airborne,
         ollie: this.discipline === 'snowboard',
         lean,
+        carve: steer,
       },
       dt,
       this.terrain,
       handling,
     );
 
-    if (this.crashed) this.skiYaw = this.state.yaw;
+    if (this.crashed || steer) this.skiYaw = this.state.yaw;
     if (!this.state.airborne) {
       // Ease the body and view down onto the slope rather than snapping.
       this.flip = Math.abs(this.flip) < 1e-3 ? 0 : this.flip * Math.exp(-SETTLE_RATE * dt);
@@ -493,7 +528,7 @@ export class SkiControls {
       {
         speed,
         sideslip,
-        twist: wrapAngle(this.look.yaw - this.skiYaw),
+        twist: steer ? steer.skid : wrapAngle(this.look.yaw - this.skiYaw),
         turnRate: this.turnRate,
         balanceEdge,
         plough,

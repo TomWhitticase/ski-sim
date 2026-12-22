@@ -8,8 +8,13 @@ import { DEFAULT_HANDLING, type SkiHandling } from './ski-setup';
  * - gravity, resolved along the slope
  * - snow friction (μ · normal load), higher off-piste than on groomed runs
  * - air drag (k · v²; lower in a tuck)
- * - skidding: when velocity and skis disagree, velocity swings toward the skis
- *   (carving) and the sideways component scrubs speed; a 90° turn is a hockey stop
+ * - carving (`SkiIntent.carve`): the skis are tipped onto an edge that builds over time, and
+ *   an edged ski bent into the snow follows an arc of radius ≈ sidecut · cos(edge), skis and
+ *   path turning together (no slip, so no scrub). The edge holds only so much sideways force
+ *   (`carveAccel`); asking for more, or pivoting the skis past the arc, is a skid
+ * - skidding: when velocity and skis disagree, velocity swings toward the skis and the
+ *   sideways component scrubs speed; a 90° turn is a hockey stop. Without `carve` (arcade
+ *   steering) this is the only way the path turns: the skis are swung where you look
  * - chatter: past the skis' stable speed they wash out and scrub speed
  * - rails: almost frictionless whichever way the skis point (a boardslide runs as well as
  *   riding it straight), with a spring pulling you onto the centreline
@@ -126,6 +131,25 @@ export const SKI = {
    * hockey stops and on-piste behaviour are unchanged.
    */
   skidFade: 2.5,
+  /**
+   * Carving. How fast the skis roll from flat onto an edge, or edge to edge (rad/s, × the
+   * skis' `edgeRate`): ~0.35 s to a full 55° edge.
+   */
+  edgeBuild: 2.6,
+  /** Steepest carving edge angle (rad): radius bottoms out at sidecut · cos(60°) = half. */
+  maxEdge: (60 * Math.PI) / 180,
+  /**
+   * Below this edge angle (rad) a ski on hard snow isn't pressed into its full sidecut arc:
+   * the curvature ramps up from flat, so gentle edges give long, fast arcs.
+   */
+  edgeEngage: (20 * Math.PI) / 180,
+  /** Sidecut radius (m) and carving grip (g) when the handling doesn't say (All-mountain). */
+  sidecutRadius: 17,
+  carveGrip: 1.4,
+  /** Share of the hard-snow carving grip a ski holds in soft, ungroomed snow (× powderGrip). */
+  powderCarve: 0.75,
+  /** Stiff skis need speed to bend into an arc: below this (m/s) they bend less. */
+  bendSpeed: 8,
   /** Sliding a rail: friction (μ), and the pull onto its centreline (1/s², damping 1/s). */
   railFriction: 0.008,
   railCentre: 60,
@@ -160,6 +184,11 @@ export interface SkiState {
   climbing?: boolean;
   /** Sliding on a rail this step. */
   rail?: boolean;
+  /**
+   * Carving edge angle the skis are tipped onto (rad, > 0 = left edges, turning left). Built
+   * toward `SkiIntent.carve.edge` at `SKI.edgeBuild`; 0 with arcade steering or off the snow.
+   */
+  edge?: number;
   /**
    * Pitch of the skis above the horizontal (rad, > 0 = tips up). On the snow it follows
    * the slope; in the air leaning rotates it. Unwrapped, so it counts whole flips.
@@ -210,6 +239,84 @@ export interface SkiIntent {
   ollie?: boolean;
   /** Fore/aft lean, -1 (back, ]) to 1 (forward, [). In the air it flips you. */
   lean?: number;
+  /**
+   * Carving steering (see `ski-steering.ts`): the edge angle to tip onto (rad, > 0 = left)
+   * and how fast to pivot the skis on top of the carve (rad/s, > 0 = left; a pivot is a
+   * skid). The physics then turns the skis along their arc itself. Unset: arcade steering,
+   * where the caller swings `state.yaw` and the path is pulled round after it.
+   */
+  carve?: { edge: number; pivot: number };
+}
+
+const clampAbs = (x: number, max: number) => Math.max(-max, Math.min(max, x));
+
+/** How much stiff skis bend into their arc at `speed` (1 = fully). */
+function bend(ski: SkiHandling, speed: number): number {
+  return 1 - 0.4 * ski.stiffness * Math.max(0, 1 - speed / SKI.bendSpeed);
+}
+
+/** Curvature of an edged ski's arc relative to a fully bent ski's 1 / sidecut (unsigned). */
+function arcShape(edge: number): number {
+  const e = Math.min(Math.abs(edge), SKI.maxEdge);
+  return Math.min(1, e / SKI.edgeEngage) / Math.cos(e);
+}
+
+/**
+ * Curvature (1/m, signed like `edge`) of the arc a ski on `edge` carves at `speed`: on hard
+ * snow radius ≈ sidecut · cos(edge) once the ski is pressed into its sidecut (`edgeEngage`).
+ */
+export function carveCurvature(edge: number, ski: SkiHandling, speed: number, lean = 0): number {
+  const radius = ski.sidecutRadius ?? SKI.sidecutRadius;
+  return (
+    (Math.sign(edge) * arcShape(edge) * bend(ski, speed) * (1 + 0.5 * SKI.leanCarve * lean)) /
+    radius
+  );
+}
+
+/** The edge angle (rad, ≥ 0) whose arc has curvature `curvature` (1/m) at `speed`. */
+export function edgeForCurvature(curvature: number, ski: SkiHandling, speed: number): number {
+  const want = Math.abs(curvature);
+  if (want <= 0) return 0;
+  let lo = 0;
+  let hi = SKI.maxEdge;
+  if (Math.abs(carveCurvature(hi, ski, speed)) <= want) return hi;
+  for (let i = 0; i < 24; i++) {
+    const mid = 0.5 * (lo + hi);
+    if (Math.abs(carveCurvature(mid, ski, speed)) < want) lo = mid;
+    else hi = mid;
+  }
+  return 0.5 * (lo + hi);
+}
+
+/**
+ * Most sideways acceleration (m/s²) a carving edge holds before it breaks loose into a skid:
+ * sharp edges and camber on hard snow, float in powder, less once the skis chatter.
+ */
+export function carveAccel(ski: SkiHandling, groomed: boolean, speed: number): number {
+  const over = Math.max(0, speed - ski.stableSpeed);
+  const snow = groomed ? ski.hardGrip : ski.powderGrip * SKI.powderCarve;
+  return SKI.gravity * (ski.carveGrip ?? SKI.carveGrip) * snow * (1 / (1 + over / 10));
+}
+
+/**
+ * The tightest clean carve at `speed`: the edge angle (rad, ≥ 0) and its curvature (1/m),
+ * limited by the steepest edge and by the edge's grip (v²·κ ≤ `carveAccel`).
+ */
+export function maxCarve(
+  ski: SkiHandling,
+  groomed: boolean,
+  speed: number,
+): { edge: number; curvature: number } {
+  const full = Math.abs(carveCurvature(SKI.maxEdge, ski, speed));
+  const v = Math.max(speed, 0.1);
+  const curvature = Math.min(full, carveAccel(ski, groomed, speed) / (v * v));
+  return { edge: edgeForCurvature(curvature, ski, speed), curvature };
+}
+
+/** Look.yaw of an in-plane direction `dir` on a surface with normal `normal` (not steep). */
+function yawOf(dir: Vector3, normal: Vector3): number {
+  const t = dir.y / Math.max(normal.y, 0.02);
+  return Math.atan2(-(dir.x - normal.x * t), -(dir.z - normal.z * t));
 }
 
 const NORMAL_STEP = 2;
@@ -320,6 +427,7 @@ function substep(
 
   if (state.airborne) {
     state.rail = false;
+    state.edge = 0;
     rotate(state, intent.lean ?? 0, h, terrain);
     v.y -= SKI.gravity * h;
     p.addScaledVector(v, h);
@@ -339,6 +447,7 @@ function substep(
   surfaceNormal(terrain, p.x, p.z, n);
   const rail = state.crash ? null : (terrain.rail?.(p.x, p.z) ?? null);
   state.rail = rail !== null;
+  if (rail || state.crash) state.edge = 0;
   if (rail) {
     slideRail(state, rail, intent, h, terrain, ski);
     return;
@@ -382,6 +491,7 @@ function substep(
     uphillPull > SKI.climbThreshold &&
     v.dot(skis) <= climbSpeed + 0.3;
   if (state.climbing) {
+    state.edge = 0;
     v.lerp(target.copy(skis).multiplyScalar(climbSpeed), 1 - Math.exp(-8 * h));
     p.addScaledVector(v, h);
     p.y = terrain.height(p.x, p.z);
@@ -390,6 +500,11 @@ function substep(
     return;
   }
   v.addScaledVector(gravityAlong, h);
+
+  const groomed = terrain.groomed?.(p.x, p.z) ?? true;
+  const bite = groomed ? ski.hardGrip : 1;
+  if (intent.carve) carveStep(state, intent.carve, intent.lean ?? 0, h, ski, groomed, bite);
+  else state.edge = 0;
 
   skiDirection(state.yaw, n, skis);
   const pushMax = ski.pushMaxSpeed ?? SKI.pushMaxSpeed;
@@ -414,14 +529,12 @@ function substep(
     dir.copy(v).divideScalar(speed);
     const cos = Math.min(1, Math.abs(dir.dot(target)));
     const sideways = Math.sqrt(1 - cos * cos);
-    const groomed = terrain.groomed?.(p.x, p.z) ?? true;
     // Skis grip and steer when roughly aligned (carving); the further across the path they
     // are, the more they just scrape sideways instead (skidding, hockey stop). On hard snow
     // sharp edges and camber hold further across the path; in powder, float steers.
-    const bite = groomed ? ski.hardGrip : 1;
     const grip = cos ** (2 / bite);
     // Stiff skis need speed to bend into a carve; past their stable speed any ski chatters.
-    const bend = 1 - 0.4 * ski.stiffness * Math.max(0, 1 - speed / 8);
+    const bent = bend(ski, speed);
     const over = Math.max(0, speed - ski.stableSpeed);
     const washout = 1 / (1 + over / 10);
     // Leaning forward pressures the shovels so turns bite sooner; sitting back floats the
@@ -430,7 +543,7 @@ function substep(
     const carve =
       ski.carveRate *
       (groomed ? bite : ski.powderGrip) *
-      bend *
+      bent *
       washout *
       (1 + SKI.leanCarve * lean);
     dir.lerp(target, 1 - Math.exp(-carve * grip * h)).normalize();
@@ -503,6 +616,55 @@ function substep(
     return;
   }
   v.addScaledVector(n, -v.dot(n)); // stay in the new surface plane
+}
+
+const arc = new Vector3();
+
+/**
+ * One carving step: roll toward the asked-for edge, then turn the skis along the arc that
+ * edge carves and the path with them, as far as the edge's grip allows (`carveAccel`); past
+ * that the skis come round faster than the path and the difference is a skid. A ski only
+ * carves while it's tracking (slipping sideways, it's scraping, not cutting), and only on
+ * ordinary slopes (on a halfpipe's walls the skis are swung, as with arcade steering).
+ * `pivot` swings the skis on top of the carve.
+ */
+function carveStep(
+  state: SkiState,
+  want: { edge: number; pivot: number },
+  lean: number,
+  h: number,
+  ski: SkiHandling,
+  groomed: boolean,
+  bite: number,
+): void {
+  const v = state.velocity;
+  const edge0 = state.edge ?? 0;
+  const target = clampAbs(want.edge, SKI.maxEdge);
+  state.edge = edge0 + clampAbs(target - edge0, SKI.edgeBuild * ski.edgeRate * h);
+  let yaw = state.yaw;
+  if (n.y > STEEP_FROM) {
+    skiDirection(yaw, n, arc);
+    const speed = v.length();
+    const along = v.dot(arc);
+    if (along > 0.5) {
+      // Tracking: as for the skid's grip, a ski across its path doesn't cut an arc.
+      const tracking = Math.min(1, along / speed) ** (2 / bite);
+      const skiRate = along * carveCurvature(state.edge, ski, along, lean) * tracking;
+      const pathRate =
+        Math.sign(skiRate) * Math.min(Math.abs(skiRate), carveAccel(ski, groomed, speed) / along);
+      arc.applyAxisAngle(n, skiRate * h);
+      yaw += wrapAngle(yawOf(arc, n) - yaw);
+      v.applyAxisAngle(n, pathRate * h);
+      // The edges' spare grip holds gravity's pull across the skis, so a carve or a traverse
+      // holds its line on a slope instead of drifting down it. (Only gravity: a pivot's slip
+      // is a skid, left to scrub below.)
+      const spare = (carveAccel(ski, groomed, speed) - Math.abs(pathRate) * along) * tracking;
+      side.copy(gravityAlong).addScaledVector(arc, -gravityAlong.dot(arc));
+      const pull = side.length();
+      if (pull > 1e-6 && spare > 0) v.addScaledVector(side, (-Math.min(pull, spare) / pull) * h);
+    }
+  }
+  state.yaw = yaw + want.pivot * h;
 }
 
 /** Take off from the snow; just off a near-vertical wall, straight up (`SKI.vertAngle`). */
