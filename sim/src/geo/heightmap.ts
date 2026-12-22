@@ -47,6 +47,29 @@ export class Heightmap {
     const bottom = this.at(c0, r0 + 1) * (1 - fc) + this.at(c0 + 1, r0 + 1) * fc;
     return top * (1 - fr) + bottom * fr;
   }
+
+  /**
+   * Height of the terrain as drawn at full detail (LOD 0): each cell is two triangles split
+   * along the diagonal from its south-west to its north-east corner (`chunk-geometry.ts`),
+   * not the bilinear `sample`. They differ by tens of centimetres where the ground bends
+   * inside a cell, so anything laid on the drawn snow (paint) follows this.
+   */
+  surface(east: number, north: number): number {
+    const col = clamp((east - this.extent.west) / this.cellSize, 0, this.width - 1);
+    const row = clamp((this.extent.north - north) / this.cellSize, 0, this.height - 1);
+    const c0 = Math.min(Math.floor(col), this.width - 2);
+    const r0 = Math.min(Math.floor(row), this.height - 2);
+    const fc = col - c0;
+    const fr = row - r0;
+    // Cell corners: a (c0, r0), b (c0, r0 + 1), c (c0 + 1, r0), d (c0 + 1, r0 + 1);
+    // triangles a-b-c and c-b-d.
+    const a = this.at(c0, r0);
+    const b = this.at(c0, r0 + 1);
+    const c = this.at(c0 + 1, r0);
+    const d = this.at(c0 + 1, r0 + 1);
+    if (fc + fr <= 1) return a + (c - a) * fc + (b - a) * fr;
+    return d + (b - d) * (1 - fc) + (c - d) * (1 - fr);
+  }
 }
 
 function clamp(v: number, lo: number, hi: number): number {

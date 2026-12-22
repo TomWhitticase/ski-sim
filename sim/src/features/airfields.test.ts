@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { InstancedMesh, Matrix4, Vector3 } from 'three/webgpu';
+import { InstancedMesh, type Mesh, Matrix4, Vector3 } from 'three/webgpu';
 
 import {
   airfieldSolids,
   createAirfields,
   LAYER,
   PAINT_LIFT,
+  SNOW_PAINT,
   Polyline,
   snowRunwayDye,
   surfaceLift,
@@ -108,11 +109,15 @@ describe('airfields', () => {
     expect(index.resolve(new Vector3(200, 1000, 0), new Vector3(0, 0, -5))).toBe(false);
   });
 
-  it('builds one static mesh and one instanced mesh for the socks', () => {
+  it('builds the surfaces, the paint on the snow and one instanced mesh for the socks', () => {
     const meshes = createAirfields(DATA, flat);
-    expect(meshes.root.children.map((c) => c.name)).toEqual(['airfield-surfaces', 'windsocks']);
+    expect(meshes.root.children.map((c) => c.name)).toEqual([
+      'airfield-surfaces',
+      'airfield-snow-paint',
+      'windsocks',
+    ]);
     meshes.update(8, 270, 1);
-    const sock = meshes.root.children[1] as InstancedMesh;
+    const sock = meshes.root.getObjectByName('windsocks') as InstancedMesh;
     const m = new Matrix4();
     sock.getMatrixAt(0, m);
     const pos = new Vector3().setFromMatrixPosition(m);
@@ -120,6 +125,21 @@ describe('airfields', () => {
     // The sock's +x (its length) points downwind: east, so +x in world.
     const tip = new Vector3(WINDSOCK.length, 0, 0).applyMatrix4(m);
     expect(tip.x - pos.x).toBeGreaterThan(3);
+  });
+});
+
+describe('paint on the snow', () => {
+  it("lies on the snow (you ski over a snow pad's markings, not under them), casting no shadow", () => {
+    const paint = createAirfields(DATA, flat).root.getObjectByName('airfield-snow-paint') as Mesh;
+    const y = paint.geometry.getAttribute('position');
+    for (let i = 0; i < y.count; i++) expect(y.getY(i)).toBeCloseTo(1000 + SNOW_PAINT.lift, 3);
+    expect(paint.castShadow).toBe(false);
+  });
+
+  it('is stood on at its own small lift, so skis stay on top', () => {
+    const lift = surfaceLift(DATA);
+    expect(lift(0, 100)).toBe(SNOW_PAINT.lift);
+    expect(SNOW_PAINT.lift).toBeLessThan(LAYER.apron); // skied, not walked (main.ts paved)
   });
 });
 
