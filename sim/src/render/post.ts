@@ -31,7 +31,7 @@ import { AO, BLOOM, GRADE, type LookEffects } from './look';
  * The screen effects (`lookEffects`): with none, `render()` is the plain
  * `renderer.render(scene, camera)` (MSAA from the renderer), exactly as before. Otherwise one
  * `RenderPipeline`: the scene pass (single-sampled with AO, which can't read a multisampled
- * depth), GTAO at half resolution with its edge-aware denoise, a bloom fed only by what's far
+ * depth), GTAO at full resolution with its edge-aware denoise (faint occlusion dropped), a bloom fed only by what's far
  * brighter than sunlit snow, the colour grade, then tone mapping and sRGB, the vignette and
  * SMAA. Everything draws to the canvas, so F2 screenshots get the finished image. `configure`
  * rebuilds it live (Options → Graphics).
@@ -96,7 +96,7 @@ export class PostFx {
       // The types want a node; null is documented (and used) as "reconstruct from depth".
       const fromDepth = null as unknown as Node;
       const gtao = ao(depth, fromDepth, this.camera);
-      gtao.resolutionScale = 0.5;
+      gtao.resolutionScale = AO.resolution;
       gtao.radius.value = AO.radius;
       gtao.distanceExponent.value = 1;
       gtao.thickness.value = AO.thickness;
@@ -110,9 +110,16 @@ export class PostFx {
       const reach = smoothstep(AO.far[1], AO.far[0], dist)
         .mul(smoothstep(AO.near[0], AO.near[1], dist))
         .mul(this.aoStrength);
-      const occlusion = depth.r
-        .lessThan(1e-7)
-        .select(float(1), mix(float(1), (smoothed as unknown as Node<'vec4'>).r, reach));
+      // Drop faint occlusion (open slopes), keep contact shadow: 1 - max(0, occ - floor) / (1 - floor).
+      const raw = (smoothed as unknown as Node<'vec4'>).r;
+      const strong = float(1).sub(
+        float(1)
+          .sub(raw)
+          .sub(AO.floor)
+          .max(0)
+          .div(1 - AO.floor),
+      );
+      const occlusion = depth.r.lessThan(1e-7).select(float(1), mix(float(1), strong, reach));
       colour = colour.mul(occlusion as Node<'float'>);
     }
     if (effects.bloom) {
