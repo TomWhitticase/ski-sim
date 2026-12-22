@@ -16,7 +16,8 @@ const variants = process.argv
   .slice(2)
   .filter((a, i, all) => !a.startsWith('--') && all[i - 1] !== '--n');
 const port = process.env.SIM_PORT ?? 5173;
-const POSE = 'at=45.2830,6.5760,2600&heading=27&pitch=-10';
+// The frozen lake: the skier stands still, so the party stays in view.
+const POSE = 'at=45.28856,6.5752,1900&heading=90&pitch=-5';
 
 const browser = await chromium.launch({
   headless: true,
@@ -60,7 +61,7 @@ for (const v of variants.length ? variants : ['current']) {
     const models = [];
     for (let i = 0; i < n; i++) {
       const m = new Ctor();
-      m.setJacket(`hsl(${(i * 47) % 360} 70% 50%)`);
+      m.setJacket(`hsl(${(i * 47) % 360}, 70%, 50%)`);
       const d = 6 + (i % 8) * 3;
       const s = (Math.floor(i / 8) - 0.5) * 6 + ((i % 2) - 0.5) * 2;
       m.root.position.copy(cam.position).addScaledVector(fwd, d).addScaledVector(right, s);

@@ -345,6 +345,9 @@ export class SkierModel {
     for (const c of [...this.chest.children]) if (!keep.has(c)) this.chest.remove(c);
     for (const limb of this.limbs) for (const m of Object.values(limb)) this.figure.remove(m);
     rig.setJacket(this.jacketColour);
+    // First person shows the code-built sleeves: in the model's jacket colour.
+    if (!this.jacketColour && rig.spec.jacketRef !== undefined)
+      this.jacket.color.set(rig.spec.jacketRef);
     if (this.lastStance) this.apply(this.lastStance, this.lastUp);
     this.setFirstPerson(this.firstPerson, this.firstPersonLegs);
   }
@@ -757,7 +760,7 @@ export class SkierModel {
   setJacket(colour: string | null): void {
     this.jacketColour = colour;
     this.rig?.setJacket(colour);
-    this.jacket.color.set(colour ?? JACKET);
+    this.jacket.color.set(colour ?? this.rig?.spec.jacketRef ?? JACKET);
   }
 
   /**
