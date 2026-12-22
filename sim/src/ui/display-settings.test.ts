@@ -11,14 +11,18 @@ describe('display settings', () => {
   it('keeps valid values and clamps the scale', () => {
     expect(sanitizeDisplay({ glass: 'tint', uiScale: 1.2 })).toEqual({
       signReadout: true,
-      tips: true,
       glass: 'tint',
       uiScale: 1.2,
     });
-    expect(sanitizeDisplay({ tips: false }).tips).toBe(false);
-    expect(sanitizeDisplay({ tips: 'no' }).tips).toBe(true);
     expect(sanitizeDisplay({ uiScale: 9 }).uiScale).toBe(1.5);
     expect(sanitizeDisplay({ uiScale: 0.1 }).uiScale).toBe(0.8);
+  });
+
+  it("ignores settings that no longer exist (an old build's tips switch)", () => {
+    const old = { glass: 'light', uiScale: 1, signReadout: false, tips: false };
+    expect(sanitizeDisplay(old)).toEqual({ glass: 'light', uiScale: 1, signReadout: false });
+    const stored = { getItem: () => JSON.stringify(old) };
+    expect(loadDisplay(stored)).not.toHaveProperty('tips');
   });
 
   it('scales with the window height within limits, times the choice', () => {

@@ -574,8 +574,14 @@ test('touch: fly with up, down and speed buttons; the ways out are buttons too',
 
   const speed = (await page.locator('#fly-speed b').textContent()) ?? '';
   const faster = await centre(page, '[data-touch="faster"]');
-  await fingers.tap(faster.x, faster.y);
-  await expect(page.locator('#fly-speed b')).not.toHaveText(speed);
+  await fingers.tap(faster.x, faster.y); // a tap: one step
+  await expect(page.locator('#fly-speed b')).toHaveText('248 km/h');
+  expect(speed).toBe('216 km/h');
+  // Held, it ramps on (the X key, as on a keyboard).
+  await fingers.press(1, faster.x, faster.y);
+  await page.waitForTimeout(1500);
+  await fingers.lift(1);
+  expect(parseFloat((await page.locator('#fly-speed b').textContent()) ?? '')).toBeGreaterThan(400);
   await shot(page, 'fly-landscape');
   await page.setViewportSize(PORTRAIT);
   await page.waitForTimeout(300);
@@ -585,9 +591,17 @@ test('touch: fly with up, down and speed buttons; the ways out are buttons too',
   await page.locator('#fly-keys [data-key="KeyF"]').tap();
   await expect.poll(() => mode(page)).toBe('SKI');
 
-  // Paraglider and snowmobile from the tools.
+  // Paraglider and snowmobile from the tools. A wing won't launch standing on the flat,
+  // so back up in the drone first.
   await page.setViewportSize(LANDSCAPE);
   await page.waitForTimeout(300);
+  const drone = await centre(page, '[data-touch="fly"]');
+  await fingers.tap(drone.x, drone.y);
+  await expect.poll(() => mode(page)).toBe('DRONE');
+  const rise = await centre(page, '[data-touch="up"]');
+  await fingers.press(1, rise.x, rise.y);
+  await page.waitForTimeout(1000);
+  await fingers.lift(1);
   const glider = await centre(page, '[data-touch="glider"]');
   await fingers.tap(glider.x, glider.y);
   await expect.poll(() => mode(page)).toBe('GLIDE');
@@ -1067,30 +1081,12 @@ test('touch: Quick settings from its button, each label kind on its own; HUD and
   await quickShot(page, 'quick-tablet');
 });
 
-test('touch: a hint offers what it is about with a button; the palette from Quick settings', async ({
-  page,
-}) => {
-  // Every hint seen but Quick settings'.
-  await page.addInitScript(() => {
-    if (sessionStorage.getItem('seeded')) return;
-    sessionStorage.setItem('seeded', '1');
-    localStorage.setItem(
-      'ski-sim.hints-seen',
-      JSON.stringify(['lift', 'pistes', 'peak', 'restaurant', 'map', 'palette']),
-    );
-  });
+test('touch: the palette from Quick settings', async ({ page }) => {
   await load(page, LAKE);
   const fingers = await Fingers.on(page);
   await tapToPlay(page, fingers);
-  const hint = page.locator('#hint');
-  await expect(hint).toBeVisible({ timeout: 20_000 });
-  await expect(hint).toHaveAttribute('data-hint', 'quick');
-  await expect(hint.locator('kbd')).toHaveCount(0); // no keys on touch
-  await expect(hint.locator('.hint-do')).toHaveText('Open');
-  await quickShot(page, 'hint-landscape');
-  const open = await centre(page, '#hint .hint-do');
+  const open = await centre(page, '#quick-button');
   await fingers.tap(open.x, open.y);
-  await expect(hint).toBeHidden();
   await expect(page.locator('#quick-settings')).toBeVisible();
   // Search from the panel: the palette, without the keyboard-only entries.
   await page.waitForTimeout(400); // the sheet slides up

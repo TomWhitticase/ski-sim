@@ -2,7 +2,7 @@ import { cameraSettings } from './camera-settings';
 
 /**
  * Keyboard and mouse state shared by the fly and ski controllers. Keys only register
- * while the pointer is locked to the canvas; mouse motion, wheel and key presses are
+ * while the pointer is locked to the canvas; mouse motion and key presses are
  * accumulated between frames and cleared by endFrame().
  *
  * Touch play (`touch-controls.ts`) drives the same state: on-screen buttons hold keys
@@ -13,7 +13,6 @@ import { cameraSettings } from './camera-settings';
 export class Input {
   mouseX = 0;
   mouseY = 0;
-  wheel = 0;
   /** The touch thumbstick, -1..1: x right, y forward. 0 when it isn't held. */
   stickX = 0;
   stickY = 0;
@@ -131,7 +130,6 @@ export class Input {
     this.pressed.clear();
     this.mouseX = 0;
     this.mouseY = 0;
-    this.wheel = 0;
   }
 
   private readonly onMouseMove = (e: MouseEvent) => {
@@ -157,10 +155,9 @@ export class Input {
     this.keys.delete(e.code);
   };
 
+  /** The wheel does nothing in game (the drone speed is on X / Z); it mustn't scroll or zoom. */
   private readonly onWheel = (e: WheelEvent) => {
-    if (!this.locked) return;
-    e.preventDefault();
-    this.wheel += e.deltaY;
+    if (this.locked) e.preventDefault();
   };
 
   private readonly onLockChange = () => {
