@@ -2202,6 +2202,7 @@ async function main(): Promise<void> {
       ski,
       ride,
       sled,
+      glider,
       plane,
       heli,
       skydiver,
