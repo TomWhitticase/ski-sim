@@ -25,6 +25,7 @@ import {
   Vector3,
 } from 'three/webgpu';
 
+import { fxOn } from '../render/fx-flags';
 import type { Extent } from '../resort/manifest';
 import {
   createTreeGeometry,
@@ -371,7 +372,16 @@ function createTreeMaterial(): MeshStandardNodeMaterial {
     vec3(n.x.mul(c).sub(n.z.mul(s)), n.y, n.x.mul(s).add(n.z.mul(c))).normalize(),
   );
 
-  const needles = mix(NEEDLES, NEEDLES_LIGHT, r2);
+  let needles = mix(NEEDLES, NEEDLES_LIGHT, r2);
+  if (fxOn('trees')) {
+    // Dev look prototype (`?fx=trees`, issue #19): spruce green with per-tree hue (some
+    // bluer, some yellower), and self-shadowing: inner and lower branches are darker.
+    const hue = mix(vec3(0.045, 0.1, 0.04), vec3(0.11, 0.13, 0.03), r1);
+    needles = mix(hue, hue.mul(1.6), r2);
+    const tier = fract(positionGeometry.y.mul(6));
+    const inner = mix(float(0.55), float(1), positionGeometry.y.mul(0.6).add(tier.mul(0.4)));
+    needles = needles.mul(inner);
+  }
   const foliage = mix(needles, TWIGS, species);
   // Snow on the tiers (the geometry has already taken it off steep faces), thinner on
   // bare larch twigs.

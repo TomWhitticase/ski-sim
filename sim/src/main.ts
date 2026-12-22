@@ -105,6 +105,7 @@ import {
   resortUrl,
 } from './resort/manifest';
 import { createNormalTexture } from './terrain/normals';
+import { fxActive, fxOn } from './render/fx-flags';
 import { AdaptiveResolution } from './render/adaptive-resolution';
 import { qualityFor } from './render/quality';
 import { Terrain } from './terrain/terrain';
@@ -666,6 +667,8 @@ async function main(): Promise<void> {
     antialias: quality.antialias,
     reversedDepthBuffer: true,
     forceWebGL: params.get('webgl') === '1',
+    // Dev-only GPU timing for the look prototypes (`?fx=gpu`, render/fx.ts).
+    trackTimestamp: import.meta.env.DEV && fxOn('gpu'),
   });
   const resolution = new AdaptiveResolution(quality.maxPixelRatio, quality.minPixelRatio);
   renderer.setPixelRatio(resolution.ratio);
@@ -691,6 +694,11 @@ async function main(): Promise<void> {
     cascades: quality.shadowCascades,
     distance: quality.shadowDistance,
   });
+  // Dev-only look prototypes (`?fx=`, render/fx.ts): none in production, none without the flag.
+  const lookFx =
+    import.meta.env.DEV && fxActive()
+      ? new (await import('./render/fx')).LookFx(renderer, scene, camera, environment)
+      : null;
   const forestDistance = FOREST_DRAW_DISTANCE * quality.forestDistance;
   const presets = () => dayPresets((t) => sunPosition(simDate(t), originLat, originLon).elevation);
   /** The clock was set (time menu, weather menu): move the sun, save, tell a party. */
@@ -2235,6 +2243,7 @@ async function main(): Promise<void> {
       passenger,
       aircraftFx,
       fly,
+      lookFx,
       mode: () => mode,
       environment,
       clock,
@@ -2692,7 +2701,10 @@ async function main(): Promise<void> {
         }),
       );
     }
-    renderer.render(scene, camera);
+    if (lookFx) {
+      lookFx.update();
+      lookFx.render();
+    } else renderer.render(scene, camera);
     if (screenshotPending) {
       screenshotPending = false;
       const pose = currentPose();

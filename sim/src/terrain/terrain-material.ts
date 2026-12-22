@@ -26,6 +26,7 @@ import { DoubleSide, MeshStandardNodeMaterial, type Texture, type UniformNode } 
 
 import { TERRAIN_DETAIL } from '../config';
 import type { Heightmap } from '../geo/heightmap';
+import { fxOn } from '../render/fx-flags';
 import type { TerrainDetailTier } from '../render/quality';
 import type { Extent } from '../resort/manifest';
 import { createSnowDetailTexture } from './snow-detail';
@@ -133,6 +134,10 @@ export function createTerrainMaterial(
 ): MeshStandardNodeMaterial {
   // Double-sided so chunk skirts hide LOD cracks whichever side they're seen from.
   const material = new MeshStandardNodeMaterial({ side: DoubleSide });
+  // Dev look prototype (`?fx=snow`, issue #19): cleaner snow. The blotchy grey-blue albedo
+  // breakup and the 2-D detail map read as dirt at mid range; the blue of shade should come
+  // from the sky light (`?fx=ibl`), not be painted into the albedo.
+  const cleanSnow = fxOn('snow');
   const { west, north } = hm.extent;
 
   const uv = vec2(
@@ -179,7 +184,10 @@ export function createTerrainMaterial(
     const tex = snowDetailTexture;
     const fade = smoothstep(DETAIL_FADE[0], DETAIL_FADE[1], dist).oneMinus();
     const [coarse, fine] = DETAIL_TILES.map((tile, i) =>
-      texture(tex, positionWorld.xz.div(tile)).xy.mul(2).sub(1).mul(DETAIL_STRENGTH[i]!),
+      texture(tex, positionWorld.xz.div(tile))
+        .xy.mul(2)
+        .sub(1)
+        .mul(DETAIL_STRENGTH[i]! * (cleanSnow ? 0.5 : 1)),
     );
     // Groomed corduroy is smooth; untracked off-piste snow is lumpier.
     const roughness = mix(float(1.25), float(0.3), groomed.max(snowRoad.mul(0.75)));
@@ -256,7 +264,11 @@ export function createTerrainMaterial(
     const sastrugi = vec3(abs(ridge.x).oneMinus(), 0, abs(ridge.z).oneMinus()).mul(
       D.relief.sastrugi,
     );
-    const rd = lump.add(grain).add(sastrugi).mul(rAmp);
+    const rd = lump
+      .add(grain)
+      .add(sastrugi)
+      .mul(rAmp)
+      .mul(cleanSnow ? 0.55 : 1);
     shadingNormal = shadingNormal.add(vec3(rd.x, 0, rd.z)).normalize();
 
     // 3-D detail normals: a craggy breakup on rock faces, plus a fine snow grain. Sampled
@@ -289,7 +301,14 @@ export function createTerrainMaterial(
   material.normalNode = transformNormalToView(shadingNormal);
 
   const snow = mix(
-    mix(SNOW, SNOW_SHADED, breakup.mul(0.5).add(0.5).mul(0.35)),
+    mix(
+      SNOW,
+      SNOW_SHADED,
+      breakup
+        .mul(0.5)
+        .add(0.5)
+        .mul(cleanSnow ? 0.1 : 0.35),
+    ),
     GLACIER_SNOW,
     ice.mul(0.55),
   );
@@ -412,7 +431,10 @@ export function createTerrainMaterial(
       snowCol = mix(
         snowCol,
         blue,
-        shade.mul(D.blueShade.strength).mul(snowy).mul(nearFade(D.blueShade.fade)),
+        shade
+          .mul(D.blueShade.strength * (cleanSnow ? 0.25 : 1))
+          .mul(snowy)
+          .mul(nearFade(D.blueShade.fade)),
       );
     }
     const surface = mix(
