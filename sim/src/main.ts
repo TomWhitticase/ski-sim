@@ -2468,6 +2468,8 @@ async function main(): Promise<void> {
     if (mode === 'ski' && ski.footstep) sound.step();
     if (mode === 'ski' && ski.polePlant) sound.polePlant();
   };
+  // Dev-only: lets capture scripts lay tracks and spray while stepping the skier in-page.
+  if (import.meta.env.DEV) Object.assign(sim, { snowFx: updateSnowFx });
 
   const shotCam = new URLSearchParams(location.search).get('shotcam');
   renderer.setAnimationLoop(() => {
