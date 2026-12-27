@@ -96,6 +96,15 @@ function grid(
   return geometry;
 }
 
+/** The grid's triangles wound the other way (its faces looking out of the head). */
+function outward(geometry: BufferGeometry): BufferGeometry {
+  const index = geometry.index!.array;
+  const flipped: number[] = [];
+  for (let k = 0; k < index.length; k += 3) flipped.push(index[k]!, index[k + 2]!, index[k + 1]!);
+  geometry.setIndex(flipped);
+  return geometry;
+}
+
 /** Positions and index only, with smooth normals, so parts merge. */
 function finish(geometry: BufferGeometry, weld = false): BufferGeometry {
   for (const name of Object.keys(geometry.attributes))
@@ -287,7 +296,7 @@ function beanieGeometry(): BufferGeometry {
   );
   const pom = new SphereGeometry(0.028, 12, 8);
   pom.translate(0, FACE.y + FACE.ry * K + 0.018, FACE.z);
-  return mergeGeometries([finish(dome, true), finish(lip), finish(pom)]);
+  return mergeGeometries([finish(outward(dome), true), finish(outward(lip)), finish(pom)]);
 }
 
 export interface HeadGeometries {
