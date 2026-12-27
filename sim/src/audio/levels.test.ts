@@ -10,6 +10,8 @@ import {
   flapMotorLevel,
   rollingSound,
   stallHornLevel,
+  VARIO,
+  varioSound,
   touchdownSound,
   DRONE_HEARD_WITHIN,
   droneFalloff,
@@ -242,5 +244,22 @@ describe('warnings and the cockpit', () => {
     expect(aircraftWindLevel(60, true)).toBeGreaterThan(aircraftWindLevel(35, true));
     // A gale is heard over a slow taxi.
     expect(aircraftWindLevel(5, false, 25)).toBeGreaterThan(aircraftWindLevel(5, false));
+  });
+});
+
+describe('varioSound', () => {
+  it('beeps faster and higher the stronger the climb, is silent in a glide, and tones in heavy sink', () => {
+    expect(varioSound(0).level).toBe(0);
+    expect(varioSound(-1.1).level).toBe(0); // trim sink: quiet
+    const weak = varioSound(0.5);
+    const strong = varioSound(4);
+    expect(weak.level).toBeGreaterThan(0);
+    expect(strong.pitch).toBeGreaterThan(weak.pitch);
+    expect(strong.rate).toBeGreaterThan(weak.rate);
+    const sink = varioSound(VARIO.sink - 1);
+    expect(sink.level).toBeGreaterThan(0);
+    expect(sink.rate).toBe(0);
+    expect(sink.pitch).toBeLessThan(weak.pitch);
+    expect(varioSound(-8).pitch).toBeLessThan(sink.pitch);
   });
 });

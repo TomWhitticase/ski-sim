@@ -30,6 +30,7 @@ import {
   ROLLING_OFF,
   rollingSound,
   stallHornLevel,
+  varioSound,
   touchdownSound,
   DRONE_OFF,
   droneFalloff,
@@ -73,7 +74,7 @@ import {
   saveBoardSetup,
   saveDiscipline,
 } from './controls/discipline';
-import { daylight, Environment } from './env/environment';
+import { daylight, Environment, sunDirection } from './env/environment';
 import { sunPosition } from './env/sun-position';
 import { dayPresets, formatRate, formatTime, loadTime, saveTime } from './env/time-of-day';
 import { CLEAR, describe as describeWeather, gustyWind } from './env/weather';
@@ -1002,6 +1003,20 @@ async function main(): Promise<void> {
   };
   scene.add(ski.skier);
   const glider = new GliderControls(camera, snowHeight, bounds);
+  /** The wind as a wing's strip shows it: speed, and where it blows toward relative to the heading. */
+  const wingWind = (wind: Vector3, heading: number) => {
+    const speed = Math.hypot(wind.x, wind.z);
+    // Look convention: heading 0 north (-z), + left; toward likewise.
+    const toward = Math.atan2(-wind.x, -wind.z);
+    return { speed, toward: Math.atan2(Math.sin(toward - heading), Math.cos(toward - heading)) };
+  };
+  /** The slope under a point (degrees), over 8 m. */
+  const slopeAt = (at: Vector3) => {
+    const d = 4;
+    const dx = groundHeight(at.x + d, at.z) - groundHeight(at.x - d, at.z);
+    const dz = groundHeight(at.x, at.z + d) - groundHeight(at.x, at.z - d);
+    return (Math.atan(Math.hypot(dx, dz) / (2 * d)) * 180) / Math.PI;
+  };
   scene.add(glider.root);
   const sled = new SnowmobileControls(
     camera,
@@ -2060,9 +2075,9 @@ async function main(): Promise<void> {
         // onto the snow): say so rather than silently re-landing.
         const at = whereAmI();
         const v = modeVelocity();
-        if (canLaunchGlider(at.y - groundHeight(at.x, at.z), Math.hypot(v.x, v.z)))
+        if (canLaunchGlider(at.y - groundHeight(at.x, at.z), Math.hypot(v.x, v.z), slopeAt(at)))
           setMode('glide');
-        else partyHud.notify('Too slow to launch the paraglider');
+        else partyHud.notify('Too slow and too flat to launch the paraglider');
       }
     },
     snowmobile: () => {
@@ -2242,6 +2257,9 @@ async function main(): Promise<void> {
       aircraftFx,
       fly,
       mode: () => mode,
+      /** A steady wind for the wings (world m/s east, south), or null for the weather's. */
+      setWingWind: (x: number | null, z = 0) =>
+        (devWind = x === null ? null : new Vector3(x, 0, z)),
       environment,
       clock,
       weather,
@@ -2263,6 +2281,8 @@ async function main(): Promise<void> {
   let cloudsBuilt = -1;
   let weatherChecked = -1;
   let weatherWind = 0;
+  /** Dev and tests: a steady wind (world m/s) for the wings in place of the weather's. */
+  let devWind: Vector3 | null = null;
   let lastX = fly.position.x;
   let lastY = fly.position.y;
   let lastZ = fly.position.z;
@@ -2477,7 +2497,16 @@ async function main(): Promise<void> {
       if (flying.impact > 0) {
         sound.touchdown(touchdownSound(flying.kind, flying.impact, flying.speed, surface));
       }
-    } else sound.setAircraftExtras(ROLLING_OFF, 0, 0);
+    } else {
+      // Under a wing: its stall warning; paragliding, the vario beeping in lift.
+      const wing =
+        mode === 'glide' ? glider : mode === 'skydive' && skydiver.open > 0.6 ? skydiver : null;
+      sound.setAircraftExtras(ROLLING_OFF, stallHornLevel(!!wing?.stallWarning, false), 0);
+      sound.setVario(
+        varioSound(mode === 'glide' && !glider.launching ? glider.vario.value : 0),
+        dt,
+      );
+    }
     if (mode === 'sled' && sled.impact > 0) sound.thump(sled.impact);
     // A board lands flat on its base — one heavier, duller thud than two skis.
     if (mode === 'ski' && ski.landingImpact > 0 && !ski.onRail)
@@ -2537,7 +2566,22 @@ async function main(): Promise<void> {
         );
         camera.lookAt(f.x, f.y + 1.0, f.z);
       }
-      if (mode === 'glide' && landed) setMode('ski');
+      if (mode === 'glide' && landed) {
+        const touch = glider.landing;
+        if (glider.aborted) {
+          partyHud.notify("The wing didn't come up · ski down a slope to launch");
+          setMode('ski');
+        } else if (touch?.crash) {
+          // Too hard: a tumble on the snow, then on your feet.
+          partyHud.notify(touch.stalled ? 'Crashed · stalled in' : 'Crashed · hard landing');
+          sound.thump(8);
+          setMode('ski');
+          ski.tumble();
+        } else {
+          if (touch) sound.thump(touch.sink);
+          setMode('ski');
+        }
+      }
       if (mode === 'skydive') {
         const touch = skydiver.state.landed;
         if (touch?.crash) {
@@ -2546,6 +2590,7 @@ async function main(): Promise<void> {
           sound.thump(8);
           skydiver.velocity.set(0, 0, 0);
           setMode('ski');
+          ski.tumble();
         } else if (touch) {
           sound.thump(touch.sink);
           setMode('ski'); // running on, with the canopy's momentum
@@ -2666,7 +2711,19 @@ async function main(): Promise<void> {
       else if (at) smokeFrom = at;
     }
     wreckSmoke.update(dt, smokeFrom, air.wind);
-    skydiver.air = air;
+    // Wings fly in the same air, plus the sun for thermals (synthetic: wing-air.ts).
+    const wingAir = {
+      ...air,
+      wind: devWind ?? air.wind,
+      sun: environment.sun.elevation > 0 ? sunDirection(environment.sun) : null,
+      sunshine:
+        daylight(environment.sun.elevation).day *
+        (1 - conditions.cloud) *
+        sunlitAt(conditions.cloud, weatherClock),
+      time: clock.seconds,
+    };
+    glider.air = wingAir;
+    skydiver.air = wingAir;
     environment.setWeather(conditions, sunlitAt(conditions.cloud, weatherClock));
     const light = daylight(environment.sun.elevation);
     post.occlusion = aoStrength(light.day);
@@ -2772,7 +2829,30 @@ async function main(): Promise<void> {
     hud.setMarker(w ? (Math.atan2(w.east - east, w.north - north) * 180) / Math.PI : null);
     hud.update({ altitude: here.y, lat, lon, speed: ownSpeed, heading, slope });
     const pilotOf = mode === 'plane' || mode === 'heli' ? aircraftFor(mode) : null;
-    if (mode === 'skydive') {
+    const wingFlying = mode === 'glide' || (mode === 'skydive' && skydiver.open > 0.6);
+    if (wingFlying) {
+      // One strip for any wing: airspeed, the vario, height, ground speed, glide, the wind.
+      const w8 = mode === 'glide' ? glider : skydiver;
+      if (mode === 'skydive') hud.setMode(skydiver.avatarMode);
+      const wind = wingWind(
+        w8.air.wind,
+        mode === 'glide' ? glider.state.heading : skydiver.bodyHeading,
+      );
+      hud.setFlight({
+        kind: 'wing',
+        airspeed: w8.airspeed,
+        vertical: mode === 'glide' ? glider.vario.value : skydiver.velocity.y,
+        power: 0,
+        flaps: 0,
+        stall: w8.stallWarning,
+        onGround: mode === 'glide' && glider.launching,
+        agl: w8.agl,
+        groundSpeed: w8.groundSpeed,
+        glide: w8.glide,
+        wind,
+        warning: null,
+      });
+    } else if (mode === 'skydive') {
       hud.setMode(skydiver.avatarMode);
       const agl = skydiver.agl;
       hud.setFlight({

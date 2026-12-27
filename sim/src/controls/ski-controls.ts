@@ -221,6 +221,11 @@ export class SkiControls {
     return (this.state.crash ?? 0) > 0;
   }
 
+  /** Tumble to a stop (a hard landing from the air), then stand up, like a botched flip. */
+  tumble(): void {
+    this.state.crash = SKI.crashTime;
+  }
+
   /**
    * Put the skier at a pose whose altitude is eye height. If that's above the snow you
    * start in the air and fall (keeping `velocity`, e.g. momentum carried over from flying);

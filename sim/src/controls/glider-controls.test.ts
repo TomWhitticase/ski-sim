@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   canLaunchGlider,
   GLIDER_LAUNCH_CLEARANCE,
+  GLIDER_LAUNCH_MIN_SLOPE,
   GLIDER_LAUNCH_MIN_SPEED,
 } from './glider-controls';
 
@@ -25,5 +26,10 @@ describe('canLaunchGlider', () => {
 
   it('refuses just below the clearance at a standstill', () => {
     expect(canLaunchGlider(GLIDER_LAUNCH_CLEARANCE - 0.1, 0)).toBe(false);
+  });
+
+  it('allows a standing launch on a slope steep enough to run the wing up', () => {
+    expect(canLaunchGlider(0.6, 0, GLIDER_LAUNCH_MIN_SLOPE)).toBe(true);
+    expect(canLaunchGlider(0.6, 0, GLIDER_LAUNCH_MIN_SLOPE - 1)).toBe(false);
   });
 });

@@ -962,14 +962,50 @@ test('bail out of the Porter at 3,500 m: freefall, open the canopy, land and ski
   );
   await page.keyboard.press('Space');
   await expect.poll(() => mode(page)).toBe('CANOPY');
-  await page.waitForTimeout(5000);
+  // Deployment in stages: the pilot chute, the bag and line stretch, then the canopy
+  // inflating with the slider coming down, ~3 s in all.
+  const stage = () =>
+    page.evaluate(() => {
+      const d = (
+        window.__sim as unknown as {
+          skydiver: {
+            state: { canopy: { phase: string; openTime: number; inflation: number } | null };
+            rig: { pilotChute: { visible: boolean }; wing: { visible: boolean } };
+          };
+        }
+      ).skydiver;
+      const c = d.state.canopy!;
+      return {
+        phase: c.phase,
+        time: c.openTime,
+        inflation: c.inflation,
+        chute: d.rig.pilotChute.visible,
+        wing: d.rig.wing.visible,
+      };
+    });
+  const pulled = await stage();
+  expect(pulled.phase).toBe('opening');
+  expect(pulled.chute).toBe(true);
+  await page.waitForFunction(
+    () =>
+      ((window.__sim as unknown as { skydiver: { state: { canopy: { openTime: number } } } })
+        .skydiver.state.canopy.openTime ?? 0) > 1.5,
+    null,
+    { timeout: 10_000, polling: 'raf' },
+  );
+  await page.screenshot({ path: 'test-results/views/skydive-deploy.png' });
+  const inflating = await stage();
+  expect(inflating.wing).toBe(true);
+  expect(inflating.inflation).toBeGreaterThan(0);
+  expect(inflating.inflation).toBeLessThan(1);
+  await page.waitForTimeout(4000);
   const flying = await sky();
   expect(flying.open).toBe(1);
   expect(-flying.vy).toBeLessThan(7);
   await page.screenshot({ path: 'test-results/views/skydive-canopy.png' });
-  // Flare (S) just above the snow, and on you ski.
+  // Flare (S) a few metres above the snow (higher, the canopy stalls), and on you ski.
   await page.waitForFunction(
-    () => (window.__sim as unknown as { skydiver: { agl: number } }).skydiver.agl < 10,
+    () => (window.__sim as unknown as { skydiver: { agl: number } }).skydiver.agl < 3.5,
     null,
     { timeout: 200_000, polling: 'raf' },
   );

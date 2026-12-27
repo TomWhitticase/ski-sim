@@ -121,9 +121,9 @@ describe('stick keys', () => {
     expect(stickKeys('ski', 0.2)).toEqual([]);
   });
 
-  it('is the speed bar and brakes on the glider, the brake on the sled', () => {
-    expect(stickKeys('glide', 0.9)).toEqual(['KeyW']);
-    expect(stickKeys('glide', -0.9)).toEqual(['KeyS']);
+  it('leaves the glider analog, and is the brake on the sled', () => {
+    expect(stickKeys('glide', 0.9)).toEqual([]); // the bar and brakes read the stick itself
+    expect(stickKeys('glide', -0.9)).toEqual([]);
     expect(stickKeys('sled', -0.9)).toEqual(['KeyS']);
     expect(stickKeys('sled', 0.9)).toEqual([]); // the throttle is analog
     expect(stickKeys('fly', 1)).toEqual([]);

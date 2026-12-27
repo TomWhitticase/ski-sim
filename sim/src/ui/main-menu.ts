@@ -68,14 +68,15 @@ const TIPS = [
   'F flies a drone while your skier waits; F again goes back to your skier.',
   'E at a lift’s bottom station rides it; hold W to fast-forward.',
   'H hides everything for full immersion.',
-  'P opens a paraglider, even mid-air; B brings a snowmobile.',
+  'P opens a paraglider: ski down a slope to launch, or open it mid-air.',
+  'Wind blowing up a slope lifts a paraglider: soar the ridge, and listen for the vario.',
 ];
 const TOUCH_TIPS = [
   'Left thumb steers: push forward to skate, pull back to snowplough.',
   'Drag on the right half of the screen to look around.',
   'On the map, touch and hold anywhere to go there.',
   'Hold Stop and flick the stick left or right: a hockey stop that way.',
-  'The paraglider opens even mid-air; the snowmobile comes to you.',
+  'The paraglider launches down a slope, or opens mid-air; the snowmobile comes to you.',
 ];
 
 /**
