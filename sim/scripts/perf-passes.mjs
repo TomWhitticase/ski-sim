@@ -4,6 +4,7 @@
 // time and the difference from the baseline. Needs `pnpm dev` (SIM_PORT honoured).
 //   node scripts/perf-passes.mjs [--pose village|ski-slope|meribel-forest|vista|<query>]
 //        [--rounds 5] [--window 2] [--only name,name] [--graphics fast|default|fancy] [--dpr N]
+//        [--land]   (out of the drone onto the snow there: the skier, third person, on the ground)
 import { chromium } from '@playwright/test';
 
 const POSES = {
@@ -24,6 +25,10 @@ const VARIANTS = {
   'ao-half-res': {
     on: `sim.AO.resolution = 0.5; ${post({})}`,
     off: `sim.AO.resolution = sim.__aoRes; ${restorePost}`,
+  },
+  'ao-8-samples': {
+    on: `sim.__aoSamples ??= sim.AO.samples; sim.AO.samples = 8; ${post({})}`,
+    off: `sim.AO.samples = sim.__aoSamples; ${restorePost}`,
   },
   'no-bloom': { on: post({ bloom: false }), off: restorePost },
   'no-grade': { on: post({ grade: false }), off: restorePost },
@@ -96,6 +101,12 @@ const page = await browser.newPage({
   viewport: { width: 1600, height: 900 },
   deviceScaleFactor: Number(arg('--dpr') ?? 1),
 });
+// Pointer lock can't be granted headless: pretend it was, so keys reach the game.
+await page.addInitScript(() => {
+  Object.defineProperty(Document.prototype, 'pointerLockElement', {
+    get: () => document.querySelector('#scene'),
+  });
+});
 await page.goto(`http://localhost:${port}/`);
 await page.evaluate(() => {
   localStorage.clear();
@@ -108,7 +119,9 @@ await page.waitForFunction(() => (window.__sim?.frames ?? 0) > 30, null, { timeo
 await page.evaluate(() => {
   document.body.classList.add('flying');
   window.__sim.__aoRes = window.__sim.AO.resolution;
+  document.dispatchEvent(new Event('pointerlockchange'));
 });
+if (process.argv.includes('--land')) await page.keyboard.press('KeyF');
 await page.waitForTimeout(3000);
 
 const run = (js) => page.evaluate(`(() => { const sim = window.__sim; ${js} })()`);
