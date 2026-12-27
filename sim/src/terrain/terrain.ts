@@ -1,5 +1,6 @@
 import { Group, Mesh, type Material, Vector3 } from 'three/webgpu';
 
+import { FAR_SHADOW_LAYER } from '../env/shadow-cadence';
 import type { Heightmap } from '../geo/heightmap';
 import type { Extent } from '../resort/manifest';
 import { buildChunkGeometry, type ChunkBounds } from './chunk-geometry';
@@ -85,6 +86,8 @@ export class Terrain {
       chunk.mesh = new Mesh(geometry, this.material);
       chunk.mesh.castShadow = true;
       chunk.mesh.receiveShadow = true;
+      chunk.mesh.layers.enable(FAR_SHADOW_LAYER); // casts into every cascade
+
       chunk.mesh.matrixAutoUpdate = false;
       this.object.add(chunk.mesh);
     }

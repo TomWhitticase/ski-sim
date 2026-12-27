@@ -106,7 +106,8 @@ import {
 } from './resort/manifest';
 import { createNormalTexture } from './terrain/normals';
 import { AdaptiveResolution } from './render/adaptive-resolution';
-import { aoStrength, lookEffects } from './render/look';
+import { FrameProfiler } from './render/frame-profiler';
+import { AO, aoStrength, lookEffects } from './render/look';
 import { PostFx } from './render/post';
 import { qualityFor } from './render/quality';
 import { Terrain } from './terrain/terrain';
@@ -2243,6 +2244,11 @@ async function main(): Promise<void> {
       groundHeight,
       input,
     });
+  // ?prof=1: per-frame timings by system for scripts/perf.mjs (`window.__sim.prof`), and a
+  // hook run at the start of every frame so a script can fly or steer along a route.
+  const prof = new FrameProfiler(new URLSearchParams(location.search).get('prof') === '1');
+  if (prof.enabled)
+    Object.assign(sim, { prof, frame, nearTerrain, farTerrain, post, AO, environment });
   let last = performance.now();
   /** Seconds of play, for gusts and passing clouds; when the weather was last worked out. */
   let weatherClock = 0;
@@ -2488,6 +2494,8 @@ async function main(): Promise<void> {
     const now = performance.now();
     const frameMs = now - last;
     const dt = Math.min(frameMs / 1000, 0.1);
+    prof.begin(now);
+    (sim as { beforeFrame?: (dt: number) => void }).beforeFrame?.(dt);
     // Ignore hitches from tab switches or the map being open.
     if (frameMs < 250 && resolution.sample(frameMs)) renderer.setPixelRatio(resolution.ratio);
     last = now;
@@ -2495,6 +2503,7 @@ async function main(): Promise<void> {
     if (worldMap.isOpen) return;
 
     lifts.update(dt, camera.position);
+    prof.lap('lifts');
     if (sky.active) {
       // Map teleport: the camera's in the sky and you wait, frozen, at the destination.
       sky.update(dt, camera);
@@ -2542,6 +2551,7 @@ async function main(): Promise<void> {
       }
       sky.settleCamera(dt, camera);
     }
+    prof.lap('controls');
     if (mode !== 'sled') sled.idle(dt); // a parked sled settles where you left it
     if (mode !== 'plane' && body !== 'plane') plane.idle(dt); // props run down when parked
     if (mode !== 'heli' && body !== 'heli') heli.idle(dt);
@@ -2589,10 +2599,14 @@ async function main(): Promise<void> {
     lastY = pos.y;
     lastZ = pos.z;
 
+    prof.lap('vehicles');
     nearTerrain.update(pos, TERRAIN.buildBudgetMs);
     farTerrain.update(pos, TERRAIN.buildBudgetMs);
+    prof.lap('terrain');
     forest?.update(camera);
+    prof.lap('forest');
     roads?.update(pos);
+    prof.lap('roads');
     if (clock.rate !== 0) {
       clock.advance(dt);
       environment.setTime(simDate(clock.seconds));
@@ -2600,6 +2614,7 @@ async function main(): Promise<void> {
       showClock();
     }
     environment.update(camera, dt);
+    prof.note('#far-cascades', environment.farCascadesDrawn);
     // The weather where the camera is: refreshed a few times a second, gusting every frame.
     weatherClock += dt;
     if (weather.day && weatherClock - weatherChecked > 0.25) {
@@ -2624,6 +2639,7 @@ async function main(): Promise<void> {
       );
       cloudsChanged = false;
     }
+    prof.lap('environment');
     const cloudWind = windVelocity(conditions.wind, conditions.windFrom, cloudWindV);
     clouds.blow(dt, cloudWind.x, cloudWind.z);
     clouds.setDaylight(daylight(environment.sun.elevation).day);
@@ -2666,6 +2682,7 @@ async function main(): Promise<void> {
         surface: aircraftTerrain.surface!,
       });
     }
+    prof.lap('fx');
     // A touch wider field of view at speed when skiing or sledding (settings: O).
     const fov =
       (view === 'first-person' ? cameraSettings.fovFirst : cameraSettings.fovThird) +
@@ -2693,7 +2710,9 @@ async function main(): Promise<void> {
         }),
       );
     }
+    prof.lap('multiplayer');
     post.render(); // the scene, through the screen effects if any (render/post.ts)
+    prof.lap('render');
     if (screenshotPending) {
       screenshotPending = false;
       const pose = currentPose();
@@ -2727,6 +2746,7 @@ async function main(): Promise<void> {
                   ? skydiver.speed
                   : speed;
     updateSnowFx(dt, mode === 'skydive' ? skydiver.airspeed : ownSpeed);
+    prof.lap('snowfx');
     const heading = controls().heading;
     const ground = groundHeight(here.x, here.z);
     // Slope underfoot from the ground either side (2 m), only near the snow.
@@ -2810,7 +2830,9 @@ async function main(): Promise<void> {
     minimap.players = dots;
     worldMap.setPlayers(dots);
     minimap.pinAirfields = mode === 'plane' || mode === 'heli' || mode === 'fly';
+    prof.lap('hud');
     minimap.draw(east, north, controls().heading);
+    prof.lap('minimap');
     updatePrompt();
     touch.update({
       mode,
@@ -2824,7 +2846,9 @@ async function main(): Promise<void> {
     // Flying (an aircraft or the drone), airfields show from far off with their range.
     labels.setFlying(mode === 'plane' || mode === 'heli' || mode === 'fly');
     labels.update(camera);
+    prof.lap('labels');
     signposts?.update(camera);
+    prof.lap('signposts');
     waypoint.update(camera, here);
 
     if (!debug.hidden) {
@@ -2857,6 +2881,8 @@ async function main(): Promise<void> {
       lastPersist = now;
     }
 
+    prof.lap('other');
+    prof.end();
     sim.frames++;
     if (!sim.ready) menu.ready();
     sim.ready = true;
