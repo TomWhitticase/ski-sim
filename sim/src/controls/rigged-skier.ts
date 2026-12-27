@@ -128,6 +128,8 @@ export interface RigSpec {
   jacketRef?: number;
   /** How close in hue a texel must be to count as jacket (cosine of the chroma angle). */
   jacketMatch?: number;
+  /** How saturated a texel must be to count as jacket (linear chroma length; default 0.005). */
+  jacketChroma?: number;
   /** Material names to hide (hair poking through a helmet, glasses...). */
   hide?: RegExp;
   /** Shrink the model's hands into our gloves (they're bare). */
@@ -136,6 +138,10 @@ export interface RigSpec {
   shrinkFeet?: number;
   /** Head top above the head bone in model metres after scaling (for the helmet). */
   helmetLift?: number;
+  /** The model wears its own helmet and goggles: hide ours. */
+  ownHelmet?: boolean;
+  /** The model's hands are cut off: show our forearms' gloves (and sleeve ends). */
+  ourGloves?: boolean;
   /** Helmet size against ours (a real head is bigger than the code-built one). */
   helmetScale?: number;
 }
@@ -158,6 +164,30 @@ export const RIGS: Record<string, RigSpec> = {
     jacket: /body/,
     jacketRef: 0x3d2b20,
   },
+  // MakeHuman (MPFB2, CC0 body) in Elvaerwyn's rescue jacket and trousers (CC-BY), dyed; hands
+  // and feet cut off for our gloves and boots (sim/scripts/mpfb-skier.py).
+  'mpfb-m': { url: '/dev-models/mpfb-m.glb', jacket: /jacket/, jacketRef: 0xb0262b, ourGloves: true, helmetLift: 0.075, helmetScale: 1.3 },
+  'mpfb-f': { url: '/dev-models/mpfb-f.glb', jacket: /jacket/, jacketRef: 0xb0262b, ourGloves: true, helmetLift: 0.075, helmetScale: 1.3 },
+  // The same body in Elvaerwyn's quilted puffer jacket and padded ski trousers (CC-BY).
+  'mpfb-puffer-f': {
+    url: '/dev-models/mpfb-puffer-f.glb',
+    jacket: /jacket/,
+    jacketRef: 0xb0262b,
+    ourGloves: true,
+    helmetLift: 0.075,
+    helmetScale: 1.3,
+  },
+  'mpfb-puffer-m': {
+    url: '/dev-models/mpfb-puffer-m.glb',
+    jacket: /jacket/,
+    jacketRef: 0xb0262b,
+    ourGloves: true,
+    helmetLift: 0.075,
+    helmetScale: 1.3,
+  },
+  // mint.gg's "Skier Character" (CC0, text-to-3D, static): skis, poles and boots cut off and
+  // skinned from a posed MakeHuman by sim/scripts/mint-rig.py. Its own helmet, goggles, gloves.
+  mint: { url: '/dev-models/mint-skier.glb', jacket: /./, jacketRef: 0x1f9fcb, jacketChroma: 0.12, ownHelmet: true },
 };
 
 interface Loaded {
@@ -271,7 +301,13 @@ export class RiggedSkier {
             match,
             match + 0.04,
             dot(normalize(chroma), normalize(refChroma)),
-          ).mul(smoothstep(0.005, 0.02, length(chroma)));
+          ).mul(
+            smoothstep(
+              this.spec.jacketChroma ?? 0.005,
+              (this.spec.jacketChroma ?? 0.005) * 2 + 0.01,
+              length(chroma),
+            ),
+          );
           const colour = uniform(new Color(ref));
           this.jacketUniform = colour;
           const recol = colour.mul(lum.div(refLum).min(2.5));
