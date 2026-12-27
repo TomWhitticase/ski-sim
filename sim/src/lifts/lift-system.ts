@@ -541,10 +541,10 @@ export class LiftSystem {
         }
       }
       g.mesh.count = k;
-      if (k) g.mesh.instanceMatrix.needsUpdate = true;
+      uploadFront(g.mesh);
       if (g.far) {
         g.far.count = kf;
-        if (kf) g.far.instanceMatrix.needsUpdate = true;
+        uploadFront(g.far);
       }
     }
     // Drag lifts: pole from the grip down to the skier's platter, just above the snow.
@@ -565,9 +565,7 @@ export class LiftSystem {
     this.poles.mesh.count = poles;
     this.platters.mesh.count = platterCount.platters;
     this.tbars.mesh.count = platterCount.tbars;
-    for (const g of [this.poles, this.platters, this.tbars]) {
-      if (g.mesh.count) g.mesh.instanceMatrix.needsUpdate = true;
-    }
+    for (const g of [this.poles, this.platters, this.tbars]) uploadFront(g.mesh);
   }
 
   /**
@@ -809,4 +807,16 @@ export class LiftSystem {
     add(sheaveGeometry(), material, sheaves, false);
     add(new BoxGeometry(1, 1, 1), cableMaterial, cables, false);
   }
+}
+
+/**
+ * Upload only the instances in use (packed at the front): the buffers hold every carrier of
+ * the group, thousands in a big resort, of which a few hundred are near enough to draw.
+ */
+function uploadFront(mesh: InstancedMesh): void {
+  if (!mesh.count) return;
+  const m = mesh.instanceMatrix;
+  m.clearUpdateRanges();
+  m.addUpdateRange(0, mesh.count * 16);
+  m.needsUpdate = true;
 }
