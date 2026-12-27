@@ -40,6 +40,10 @@ const VARIANTS = {
     on: `sim.environment.cachedShadows = false;`,
     off: `sim.environment.cachedShadows = true;`,
   },
+  'near-cascade-frozen': {
+    on: `sim.environment.sunLight.shadow.shadowNode.lights[0].shadow.autoUpdate = false;`,
+    off: `sim.environment.sunLight.shadow.shadowNode.lights[0].shadow.autoUpdate = true;`,
+  },
   'no-far-terrain': {
     on: `sim.farTerrain.object.visible = false;`,
     off: `sim.farTerrain.object.visible = true;`,
@@ -105,13 +109,18 @@ for (let r = 0; r < rounds; r++) {
     await page.evaluate(() => window.__sim.prof.take());
     await page.waitForTimeout(windowS * 1000);
     const { interval } = await page.evaluate(() => window.__sim.prof.take());
-    times[name].push(median(interval.slice(1)));
+    // The mean, not the median: uncapped, frames come in bursts (a long one, then several
+    // short ones as the GPU queue drains), so only the mean is the GPU's cost per frame.
+    const xs = interval.slice(1);
+    times[name].push(xs.reduce((a, b) => a + b, 0) / xs.length);
     await run(VARIANTS[name].off);
   }
   process.stdout.write(`round ${r + 1}/${rounds}\r`);
 }
 const base = median(times.baseline);
-console.log(`\n${poseArg}: median frame time per variant (ms), ${rounds} rounds of ${windowS} s`);
+console.log(
+  `\n${poseArg}: mean frame time per variant (ms; median over rounds), ${rounds} rounds of ${windowS} s`,
+);
 for (const name of names) {
   const m = median(times[name]);
   const spread = `${Math.min(...times[name]).toFixed(1)}-${Math.max(...times[name]).toFixed(1)}`;
