@@ -1,5 +1,6 @@
 import type { PerspectiveCamera, Scene, Vector3 } from 'three/webgpu';
 
+import type { Outfit } from '../controls/outfit';
 import { followTime, type TimeOfDay } from '../env/time-of-day';
 import type { SharedWeather } from '../env/weather-control';
 import { type GameRules, sameRules } from '../game/rules';
@@ -50,6 +51,8 @@ export interface MultiplayerSim {
   roomChanged(): void;
   /** Your jacket colour in a game (your player colour), null out of one. */
   setJacket(colour: string | null): void;
+  /** What you wear (the Wardrobe), as others see it. */
+  outfit(): Outfit;
   /** A short message on the HUD ("Ben joined"). */
   notify(text: string): void;
   /** Your own rules (Options → Rules), which a game you host starts with. */
@@ -230,6 +233,7 @@ export class Multiplayer {
       dots: this.remote.dots,
       modes: this.remote.modes,
       seated: this.remote.seated,
+      worn: this.remote.worn,
     };
   }
 
@@ -365,6 +369,7 @@ export class Multiplayer {
       {
         resort: this.sim.resort,
         name: () => this.name,
+        outfit: () => this.sim.outfit(),
         sample: (out) => this.sim.sample(out),
         clock: () => ({
           lift: this.sim.lifts.time,
@@ -412,6 +417,11 @@ export class Multiplayer {
       this.sim.setJacket(playerColour(0));
     }
     this.sim.roomChanged();
+  }
+
+  /** You changed your outfit: the party sees it. */
+  restyle(): void {
+    this.session?.rename();
   }
 
   private follow(c: SharedClock): void {

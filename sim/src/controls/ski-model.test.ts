@@ -645,7 +645,7 @@ function gauntletVertices(model: SkierModel, i: number): Vector3[] {
     model,
     model.body.forearms,
     `forearm-${i === 0 ? 'left' : 'right'}`,
-    (k) => Math.abs(tint.getX(k) - glove) < 1e-6 && tint.getW(k) === 0,
+    (k) => Math.abs(tint.getX(k) - glove) < 1e-6 && tint.getW(k) !== 1,
   );
 }
 

@@ -96,6 +96,15 @@ function grid(
   return geometry;
 }
 
+/** The grid's triangles wound the other way (its faces looking out of the head). */
+function outward(geometry: BufferGeometry): BufferGeometry {
+  const index = geometry.index!.array;
+  const flipped: number[] = [];
+  for (let k = 0; k < index.length; k += 3) flipped.push(index[k]!, index[k + 2]!, index[k + 1]!);
+  geometry.setIndex(flipped);
+  return geometry;
+}
+
 /** Positions and index only, with smooth normals, so parts merge. */
 function finish(geometry: BufferGeometry, weld = false): BufferGeometry {
   for (const name of Object.keys(geometry.attributes))
@@ -131,8 +140,8 @@ function helmetGeometry(): BufferGeometry {
   return mergeGeometries([finish(shell, true), finish(peak)]);
 }
 
-/** The goggle frame, plus the helmet's vent slots and ear pads in the same black. */
-function frameGeometry(): BufferGeometry {
+/** The goggle frame, plus (`helmet`) the helmet's vent slots and ear pads in the same black. */
+function frameGeometry(helmet = true): BufferGeometry {
   const parts: BufferGeometry[] = [];
   const vent = (x: number, z: number) => {
     const { rx, ry, rz } = HELMET;
@@ -150,9 +159,10 @@ function frameGeometry(): BufferGeometry {
     );
     parts.push(finish(slot));
   };
-  for (const x of [-0.036, 0, 0.036]) vent(x, -0.07);
-  for (const x of [-0.03, 0.03]) vent(x, 0.075);
-  for (const side of [-1, 1]) {
+  // (Vents and pads first: `ventsGeometry` keeps them by cutting the goggle frame off the end.)
+  if (helmet) for (const x of [-0.036, 0, 0.036]) vent(x, -0.07);
+  if (helmet) for (const x of [-0.03, 0.03]) vent(x, 0.075);
+  for (const side of helmet ? [-1, 1] : []) {
     const pad = new SphereGeometry(1, 14, 10);
     pad.scale(0.009, 0.022, 0.04);
     pad.translate(side * 0.086, -0.056, 0.014);
@@ -174,6 +184,18 @@ function frameGeometry(): BufferGeometry {
     ),
   );
   return mergeGeometries(parts);
+}
+
+/** The helmet's vents and ear pads: `frame` without the goggle frame. */
+function ventsGeometry(): BufferGeometry {
+  const all = frameGeometry(true);
+  const goggles = frameGeometry(false);
+  const keep = goggles.index!.count;
+  // The goggle frame is merged last, so its triangles are the tail of the index.
+  const index = Array.from(all.index!.array).slice(0, all.index!.count - keep);
+  const out = all.clone();
+  out.setIndex(index);
+  return out;
 }
 
 /** The mirrored lens, its tint shading from deep red at the top to gold at the bottom. */
@@ -231,9 +253,61 @@ function gaiterGeometry(): BufferGeometry {
   return mergeGeometries([finish(face), finish(neck)]);
 }
 
+/**
+ * A knitted beanie for the code-built head: a dome over the face down to the goggles' top at
+ * the front and over the ears and nape behind, ribbed, with a turned-up cuff and a pompom.
+ */
+function beanieGeometry(): BufferGeometry {
+  const K = 1.22; // over the face's ellipsoid
+  const COLS = 64;
+  const ROWS = 18;
+  const rim = (az: number) => 1.2 + 0.75 * smoothstep(0.7, 2.8, Math.abs(az));
+  const at = (az: number, polar: number, out: number) => {
+    const s = Math.sin(polar);
+    return new Vector3(
+      Math.sin(az) * s * (FACE.rx * K + out),
+      FACE.y + Math.cos(polar) * (FACE.ry * K + out),
+      FACE.z - Math.cos(az) * s * (FACE.rz * K + out),
+    );
+  };
+  const dome = grid(
+    COLS,
+    ROWS,
+    (i, j) => {
+      const az = (i / COLS) * Math.PI * 2;
+      const t = j / ROWS;
+      const polar = rim(az) * t;
+      // Ribs (a knit's columns), fading out toward the crown; the cuff stands proud.
+      const rib = 0.0014 * Math.cos(az * 44) * smoothstep(0.15, 0.5, t);
+      const cuff = 0.006 * smoothstep(0.72, 0.76, t);
+      return at(az, polar, rib + cuff);
+    },
+    true,
+  );
+  // The cuff's edge turns in under the knit.
+  const lip = grid(
+    COLS,
+    1,
+    (i, j) => {
+      const az = (i / COLS) * Math.PI * 2;
+      return at(az, rim(az) - j * 0.01, j === 0 ? 0.006 : -0.004);
+    },
+    true,
+  );
+  const pom = new SphereGeometry(0.028, 12, 8);
+  pom.translate(0, FACE.y + FACE.ry * K + 0.018, FACE.z);
+  return mergeGeometries([finish(outward(dome), true), finish(outward(lip)), finish(pom)]);
+}
+
 export interface HeadGeometries {
   helmet: BufferGeometry;
+  /** Goggle frame, helmet vents and ear pads in one (the classic head). */
   frame: BufferGeometry;
+  /** The goggle frame alone. */
+  goggleFrame: BufferGeometry;
+  /** The helmet's vent slots and ear pads alone (in the goggle frame's black). */
+  vents: BufferGeometry;
+  beanie: BufferGeometry;
   lens: BufferGeometry;
   strap: BufferGeometry;
   gaiter: BufferGeometry;
@@ -246,6 +320,9 @@ export function headGeometries(): HeadGeometries {
   shared ??= {
     helmet: helmetGeometry(),
     frame: frameGeometry(),
+    goggleFrame: frameGeometry(false),
+    vents: ventsGeometry(),
+    beanie: beanieGeometry(),
     lens: lensGeometry(),
     strap: strapGeometry(),
     gaiter: gaiterGeometry(),

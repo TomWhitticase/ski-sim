@@ -1138,19 +1138,20 @@ const ndc = new Vector2();
 export function viewBlocked(root: Object3D, camera: Camera, grid = 24, reach = 20): number {
   root.updateMatrixWorld(true);
   camera.updateMatrixWorld();
-  const shown = (o: Object3D | null): boolean => !o || (o.visible && shown(o.parent));
-  const opaque = (m: Mesh) => {
-    const mat = m.material as Material;
-    return !mat.transparent && shown(m);
-  };
+  // Only what's drawn and opaque (a hidden subtree, like the pilot's MakeHuman body in the
+  // cockpit view, would cost a skinned raycast per ray for nothing).
+  const opaque: Object3D[] = [];
+  root.traverseVisible((o) => {
+    const m = o as Mesh;
+    if (m.isMesh && !(m.material as Material).transparent) opaque.push(m);
+  });
   let blocked = 0;
   for (let i = 0; i < grid; i++) {
     for (let j = 0; j < grid; j++) {
       ndc.set(((i + 0.5) / grid) * 2 - 1, ((j + 0.5) / grid) * 2 - 1);
       ray.setFromCamera(ndc, camera);
       ray.far = reach;
-      const hit = ray.intersectObject(root, true).some((h) => opaque(h.object as Mesh));
-      if (hit) blocked++;
+      if (ray.intersectObjects(opaque, false).length) blocked++;
     }
   }
   return blocked / (grid * grid);
