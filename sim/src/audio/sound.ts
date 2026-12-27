@@ -6,6 +6,7 @@ import type {
   RollingSound,
   SoundLevels,
   TouchdownSound,
+  VarioSound,
 } from './levels';
 
 interface AircraftVoice {
@@ -81,6 +82,7 @@ export class Sound {
     horn: GainNode;
     flap: GainNode;
   };
+  private vario?: { gain: GainNode; osc: OscillatorNode; phase: number };
   private muted: boolean;
 
   constructor(muted = false) {
@@ -450,6 +452,33 @@ export class Sound {
     // A horn and a motor switch on and off sharply.
     g.horn.gain.setTargetAtTime(horn, t, 0.02);
     g.flap.gain.setTargetAtTime(flap, t, 0.04);
+  }
+
+  /**
+   * The vario (paraglider and canopy): `v` from `varioSound`, beeps gated here each frame
+   * (`dt` s). A triangle wave through a soft lowpass, like a small speaker.
+   */
+  setVario(v: VarioSound, dt: number): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    if (!this.vario) {
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 3000;
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      osc.connect(filter).connect(gain).connect(this.master);
+      osc.start();
+      this.vario = { gain, osc, phase: 0 };
+    }
+    const vario = this.vario;
+    const t = ctx.currentTime;
+    vario.phase = v.rate > 0 ? (vario.phase + v.rate * dt) % 1 : 0;
+    const on = v.level > 0 && (v.rate === 0 || vario.phase < v.duty);
+    vario.osc.frequency.setTargetAtTime(v.pitch, t, 0.03);
+    vario.gain.gain.setTargetAtTime(on ? v.level : 0, t, 0.008);
   }
 
   /** Wheels or skids meeting the ground: a thud, a tyre chirp on tarmac, a crunch on snow. */

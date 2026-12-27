@@ -60,8 +60,12 @@ describe('freefall', () => {
   });
 
   it('turns with A/D, and drifts with the wind', () => {
+    // The turn builds over a moment, the body banking into it.
     const s = fall(4000, { ...NONE, turn: 1 }, 1);
-    expect(s.heading).toBeGreaterThan(1.5);
+    expect(s.heading).toBeGreaterThan(1);
+    expect(s.roll).toBeGreaterThan(0.2);
+    fall(4000, { ...NONE, turn: 1 }, 2, s);
+    expect(s.turnRate).toBeCloseTo(SKYDIVE.turnRate, 1);
     const w = createSkydiveState();
     w.position.set(0, 6000, 0);
     for (let i = 0; i < 20 * 60; i++) stepSkydive(w, NONE, DT, flat, new Vector3(10, 0, 0));
@@ -90,7 +94,7 @@ describe('freefall', () => {
   });
 });
 
-describe('the canopy', () => {
+describe('the canopy (the shared wing)', () => {
   function opened(at = 2000) {
     const s = createSkydiveState();
     s.position.set(0, at, 0);
@@ -100,43 +104,45 @@ describe('the canopy', () => {
   }
 
   it('opens over ~3 s with a shock of a few g, down to canopy speeds', () => {
-    expect(inflation(0.3)).toBe(0);
-    expect(inflation(SKYDIVE.canopy.openTime)).toBe(1);
     const s = opened();
+    expect(inflation(s)).toBe(0);
     let peak = 0;
-    for (let i = 0; i < 3 * 60; i++) {
+    for (let i = 0; i < 5 * 60; i++) {
       stepSkydive(s, NONE, DT, flat);
       peak = Math.max(peak, s.g);
     }
-    expect(peak).toBeGreaterThan(2);
-    expect(peak).toBeLessThan(6);
-    expect(-s.velocity.y).toBeLessThan(15);
+    expect(inflation(s)).toBe(1);
+    expect(peak).toBeGreaterThan(2.5);
+    expect(peak).toBeLessThan(5);
+    expect(-s.velocity.y).toBeLessThan(8);
   });
 
   it('flies ~40 km/h forward at ~5 m/s sink, and flares to ~2.5 m/s', () => {
-    const s = opened();
+    const s = opened(1200);
     run(s, NONE, 15);
-    expect(ground(s) * 3.6).toBeGreaterThan(35);
-    expect(ground(s) * 3.6).toBeLessThan(45);
-    expect(-s.velocity.y).toBeCloseTo(5, 0);
-    run(s, { ...NONE, flare: true }, 4);
-    expect(-s.velocity.y).toBeLessThan(3);
-    expect(ground(s) * 3.6).toBeLessThan(28);
+    expect(ground(s) * 3.6).toBeGreaterThan(36);
+    expect(ground(s) * 3.6).toBeLessThan(48);
+    expect(-s.velocity.y).toBeGreaterThan(4.3);
+    expect(-s.velocity.y).toBeLessThan(6);
+    // Held, the flare slows it (then stalls it, deep: a flare is for the last few metres).
+    run(s, { ...NONE, flare: true }, 1.5);
+    expect(ground(s) * 3.6).toBeLessThan(30);
   });
 
   it('turns with a toggle, and lands softly flared', () => {
-    const s = opened(200);
+    const s = opened(400);
     run(s, NONE, 6);
     const h0 = s.heading;
     run(s, { ...NONE, turn: 1 }, 3);
     expect(s.heading - h0).toBeGreaterThan(0.6);
+    run(s, NONE, 4);
     // Flare near the ground and land.
     for (let i = 0; i < 120 * 60 && !s.landed; i++) {
-      const flare = s.position.y < 15;
+      const flare = s.position.y < 3.5;
       stepSkydive(s, { ...NONE, flare }, DT, flat);
     }
     expect(s.landed?.crash).toBe(false);
-    expect(s.landed!.sink).toBeLessThan(4);
+    expect(s.landed!.sink).toBeLessThan(3);
   });
 
   function run(s: SkydiveState, input: SkydiveInput, seconds: number) {

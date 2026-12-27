@@ -28,7 +28,8 @@ export interface HudState {
 
 /** What the flight strip shows (plane or helicopter). */
 export interface FlightState {
-  kind: 'plane' | 'heli' | 'skydive';
+  /** `skydive` is freefall; `wing` a paraglider or an open canopy. */
+  kind: 'plane' | 'heli' | 'skydive' | 'wing';
   /** True airspeed (m/s). */
   airspeed: number;
   /** Climb (+) or sink (m/s). */
@@ -50,6 +51,17 @@ export interface FlightState {
   touchdown?: number | null;
   /** On final for a runway: its designator and the PAPI lights showing white (0–4). */
   approach?: { runway: string; white: number } | null;
+  /** Under a wing: ground speed (m/s), glide over the ground (null when climbing or still). */
+  groundSpeed?: number;
+  glide?: number | null;
+  /** Under a wing: the wind's speed (m/s) and where it blows toward, relative to your heading (rad, + left). */
+  wind?: { speed: number; toward: number };
+}
+
+/** Glide ratio as shown: `9.4`, `22` or `—` (climbing or stopped). */
+export function formatGlide(glide: number | null | undefined): string {
+  if (glide === null || glide === undefined || !Number.isFinite(glide) || glide <= 0) return '—';
+  return glide >= 20 ? String(Math.min(99, Math.round(glide))) : glide.toFixed(1);
 }
 
 /** Radio altitude shows below this height above the ground (m). */
@@ -320,17 +332,25 @@ export class Hud {
         '<div data-tile="papi" hidden><span class="lab" data-flight="papi-runway">Path</span><b class="papi"><i></i><i></i><i></i><i></i></b></div>' +
         '<span class="touchdown" hidden></span>';
       el.innerHTML =
-        state.kind === 'skydive'
+        state.kind === 'wing'
           ? tile('Airspeed', 'airspeed', 'km/h') +
-            tile('V/S', 'vertical', 'm/s') +
+            '<div data-tile="vertical" class="vario"><span class="lab">Vario</span><b><span data-flight="vertical"></span><span class="unit">m/s</span></b></div>' +
             tile('Above ground', 'agl', 'm') +
+            tile('Ground', 'ground', 'km/h') +
+            tile('Glide', 'glide') +
+            '<div data-tile="wind"><span class="lab">Wind</span><b><i class="wind-arrow" data-flight-wind></i><span data-flight="wind"></span><span class="unit">km/h</span></b></div>' +
             '<span class="stall" hidden></span>'
-          : tile('Airspeed', 'airspeed', 'km/h') +
-            tile('V/S', 'vertical', 'm/s') +
-            tile(state.kind === 'plane' ? 'Power' : 'Torque', 'power', '%') +
-            (state.kind === 'plane' ? tile('Flaps', 'flaps') : '') +
-            landing +
-            (state.kind === 'plane' ? '<span class="stall" hidden>STALL</span>' : '');
+          : state.kind === 'skydive'
+            ? tile('Airspeed', 'airspeed', 'km/h') +
+              tile('V/S', 'vertical', 'm/s') +
+              tile('Above ground', 'agl', 'm') +
+              '<span class="stall" hidden></span>'
+            : tile('Airspeed', 'airspeed', 'km/h') +
+              tile('V/S', 'vertical', 'm/s') +
+              tile(state.kind === 'plane' ? 'Power' : 'Torque', 'power', '%') +
+              (state.kind === 'plane' ? tile('Flaps', 'flaps') : '') +
+              landing +
+              (state.kind === 'plane' ? '<span class="stall" hidden>STALL</span>' : '');
       el.hidden = false;
     }
     const put = (field: string, text: string) => {
@@ -344,7 +364,29 @@ export class Hud {
     if (state.agl !== undefined) {
       put('agl', Math.max(0, Math.round(state.agl)).toLocaleString('en-GB'));
     }
-    if (state.kind !== 'skydive') {
+    if (state.kind === 'wing') {
+      put('ground', String(Math.round((state.groundSpeed ?? 0) * 3.6)));
+      put('glide', formatGlide(state.onGround ? null : state.glide));
+      const vario = el.querySelector<HTMLElement>('.vario');
+      const climb = state.onGround
+        ? ''
+        : state.vertical > 0.2
+          ? 'up'
+          : state.vertical < -2.5
+            ? 'down'
+            : '';
+      if (vario && vario.dataset.climb !== climb) vario.dataset.climb = climb;
+      const wind = state.wind;
+      put('wind', String(Math.round((wind?.speed ?? 0) * 3.6)));
+      const arrow = el.querySelector<HTMLElement>('[data-flight-wind]');
+      if (arrow) {
+        const deg = wind && wind.speed > 0.3 ? Math.round((-wind.toward * 180) / Math.PI) : null;
+        const transform = deg === null ? 'none' : `rotate(${deg}deg)`;
+        if (arrow.style.transform !== transform) arrow.style.transform = transform;
+        arrow.hidden = deg === null;
+      }
+    }
+    if (state.kind !== 'skydive' && state.kind !== 'wing') {
       const show = (name: string, on: boolean) => {
         const t = el.querySelector<HTMLElement>(`[data-tile="${name}"]`);
         if (t && t.hidden === on) t.hidden = !on;
@@ -374,8 +416,11 @@ export class Hud {
         }
       }
     }
-    const warning =
-      state.kind === 'skydive' ? (state.warning ?? null) : state.stall ? 'STALL' : null;
+    const warning = state.stall
+      ? 'STALL'
+      : state.kind === 'skydive' || state.kind === 'wing'
+        ? (state.warning ?? null)
+        : null;
     const stall = el.querySelector<HTMLElement>('.stall');
     if (stall) {
       if (warning && stall.textContent !== warning) stall.textContent = warning;

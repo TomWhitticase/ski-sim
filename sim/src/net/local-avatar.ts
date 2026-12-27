@@ -10,6 +10,9 @@ import type { SkiControls } from '../controls/ski-controls';
 import type { SkydiveControls } from '../controls/skydive-controls';
 import type { SnowmobileControls } from '../controls/snowmobile-controls';
 import type { RideControls } from '../lifts/ride';
+import { emptyPose, wingPose } from '../controls/wing-controls';
+import type { WingRig } from '../controls/wing-model';
+import type { WingState } from '../controls/wing-physics';
 import { type AvatarMode, Flag, type PlayerState, SLOT, stanceToSlots } from './codec';
 
 export interface AvatarSources {
@@ -29,6 +32,7 @@ const q = new Quaternion();
 const gripInverse = new Matrix4();
 const gripQ = new Quaternion();
 const local = new Vector3();
+const wingShown = emptyPose();
 
 /**
  * Flying out of body: the frozen skier is the avatar (standing still, so it isn't
@@ -63,6 +67,23 @@ export function sampleAvatar(mode: AvatarMode, src: AvatarSources, out: PlayerSt
     put(SLOT.up, model.lastUp);
     if (model.isStowed) out.flags |= Flag.Stowed;
   };
+  /**
+   * Under a wing: the lines' orientation (world), how deployed it is, its bank relative to
+   * the lines, the brakes, bar, weight shift and a stall, and the heading.
+   */
+  const putWing = (rig: WingRig, s: WingState) => {
+    rig.hang.getWorldQuaternion(q);
+    putRotation(q);
+    const shown = wingPose(s, wingShown);
+    pose[SLOT.extra] = shown.deploy;
+    pose[SLOT.extra + 1] = s.bank - s.lineRoll;
+    pose[SLOT.carrier] = Math.round(s.weightShift * 10) + 10;
+    pose[SLOT.carrier + 1] = s.stallBlend > 0.5 ? 1 : 0;
+    pose[SLOT.carrier + 3] = s.left;
+    pose[SLOT.carrier + 4] = s.right;
+    pose[SLOT.carrier + 5] = s.bar;
+    pose[SLOT.spirit + 3] = s.heading;
+  };
 
   if (mode === 'ski' || mode === 'ride') {
     // The skier's root: on the slope, mid-flip or sat on a chair.
@@ -88,9 +109,8 @@ export function sampleAvatar(mode: AvatarMode, src: AvatarSources, out: PlayerSt
     const g = src.glider;
     put(SLOT.position, g.position);
     put(SLOT.velocity, g.velocity);
-    putRotation(g.root.quaternion);
     putModel(g.pilot);
-    pose[SLOT.extra] = g.bank;
+    putWing(g.rig, g.state);
   } else if (mode === 'sled') {
     const s = src.sled;
     put(SLOT.position, s.parts.root.position);
@@ -124,15 +144,18 @@ export function sampleAvatar(mode: AvatarMode, src: AvatarSources, out: PlayerSt
       pose[SLOT.carrier + 2] = ride.seat;
     }
   } else if (mode === 'freefall' || mode === 'canopy') {
-    // The body's orientation (pitched belly down, head down, or upright under the canopy).
     const d = src.skydiver;
-    put(SLOT.position, d.root.position);
+    put(SLOT.position, d.position);
     put(SLOT.velocity, d.velocity);
-    putRotation(d.rig.pivot.quaternion);
     putModel(d.pilot);
-    pose[SLOT.extra] = d.open;
-    pose[SLOT.extra + 1] = d.bank;
-    pose[SLOT.spirit + 3] = d.bodyHeading;
+    if (d.state.canopy) putWing(d.rig, d.state.canopy);
+    else {
+      // Freefall: the body's orientation (pitched belly down, head down, banked in a turn).
+      d.rig.pivot.getWorldQuaternion(q);
+      putRotation(q);
+      pose[SLOT.extra] = 0;
+      pose[SLOT.spirit + 3] = d.bodyHeading;
+    }
   } else {
     const f = src.fly;
     put(SLOT.position, f.position);
