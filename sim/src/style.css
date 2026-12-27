@@ -1893,6 +1893,12 @@ dialog.stacked::backdrop {
   background: conic-gradient(#0b7285, #e8590c, #f2b705, #6741d9, #d6336c, #2b8a3e, #0b7285);
 }
 
+.swatch:disabled,
+.wardrobe .setup-option:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
 .swatch.selected {
   outline: 2px solid var(--fg);
   outline-offset: 2px;

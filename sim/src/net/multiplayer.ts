@@ -233,6 +233,7 @@ export class Multiplayer {
       dots: this.remote.dots,
       modes: this.remote.modes,
       seated: this.remote.seated,
+      worn: this.remote.worn,
     };
   }
 

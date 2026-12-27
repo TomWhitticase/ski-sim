@@ -47,8 +47,8 @@ export async function createPreview(
   scene.add(snow);
 
   const camera = new PerspectiveCamera(26, 1, 0.1, 50);
-  camera.position.set(0, 1.25, 4.6);
-  camera.lookAt(0, 0.95, 0);
+  camera.position.set(0, 1.3, 5.4);
+  camera.lookAt(0, 0.88, 0);
   const skier = new SkierModel();
   skier.lodViewer = camera.position;
   skier.setOutfit(outfit);
@@ -56,7 +56,7 @@ export async function createPreview(
   scene.add(skier.root);
   const stance = { ...initialStance(), crouch: 0.15 };
 
-  let yaw = -0.5;
+  let yaw = Math.PI - 0.6; // facing you, turned a little
   let dragging: number | null = null;
   const down = (e: PointerEvent) => {
     dragging = e.clientX;
@@ -95,6 +95,9 @@ export async function createPreview(
     skier.root.updateMatrixWorld(true);
     skier.apply(stance);
     renderer.render(scene, camera);
+    // For tests: frames drawn, and whether the body it shows is the one asked for.
+    canvas.dataset.frames = String(Number(canvas.dataset.frames ?? 0) + 1);
+    canvas.dataset.body = skier.human ? (skier.human.isReady ? skier.human.kind : '') : 'classic';
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);

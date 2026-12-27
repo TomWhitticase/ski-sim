@@ -117,11 +117,13 @@ export class WardrobeMenu extends OptionsTab {
     for (const b of this.groups.get('jacket')!.querySelectorAll('button'))
       b.disabled = !apply.jacket;
     for (const b of this.groups.get('pants')!.querySelectorAll('button')) b.disabled = !apply.pants;
+    const suit = this.outfit.jacket === 'race' && this.outfit.body !== 'classic';
+    for (const b of this.groups.get('pantsColour')!.querySelectorAll('button')) b.disabled = suit;
     this.hint.textContent =
       this.outfit.body === 'classic'
         ? 'The classic skier wears its own jacket and trousers: colours only'
         : this.outfit.jacket === 'race'
-          ? 'A race suit is one piece: the trousers colour is the suit’s legs'
+          ? 'A race suit is one piece, in the jacket colour'
           : '';
     this.hint.hidden = !this.hint.textContent;
   }

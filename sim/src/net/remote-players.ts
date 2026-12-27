@@ -123,6 +123,15 @@ class RemoteAvatar {
     ].filter((m): m is SkierModel => !!m);
   }
 
+  /** Their skier's body and the garments it shows (for tests). */
+  get worn(): { body: string; garments: string[] } {
+    const human = this.skier?.human;
+    return {
+      body: human?.kind ?? 'classic',
+      garments: human?.isReady ? human.visibleMeshes().map((m) => m.name) : [],
+    };
+  }
+
   /** A new model in their colour and outfit. */
   private wear(model: SkierModel): SkierModel {
     model.setOutfit(this.outfit);
@@ -439,6 +448,13 @@ export class RemotePlayers {
   /** What each player is doing (ski, glide, sled...), for tests. */
   get modes(): string[] {
     return [...this.avatars.values()].filter((a) => a.visible).map((a) => a.state.mode);
+  }
+
+  /** What each seen player's skier wears as drawn here (body, garments shown), for tests. */
+  get worn(): { player: number; body: string; garments: string[] }[] {
+    return [...this.avatars.values()]
+      .filter((a) => a.visible)
+      .map((a) => ({ player: a.player, ...a.worn }));
   }
 
   /** Passengers and where their seated skier is drawn (world), for tests. */
