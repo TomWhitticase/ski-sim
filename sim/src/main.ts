@@ -830,6 +830,12 @@ async function main(): Promise<void> {
   menu.progress('Building terrain…', 0.82);
   await nextFrame();
   const pisteOverlayTexture = overlayTexture(pisteOverlay);
+  // The overlay's own grid (coarser than the terrain's on big areas).
+  const overlayGrid = {
+    cellSize: manifest.pistes.overlay.cellSize,
+    width: pisteOverlay.width,
+    height: pisteOverlay.height,
+  };
   const ungroomedTexture = ungroomedPixels ? overlayTexture(ungroomedPixels) : undefined;
   // Road surfaces are meshes within this distance; the terrain shades them beyond it.
   const roadRange = ROADS.range * quality.terrainLod;
@@ -844,6 +850,7 @@ async function main(): Promise<void> {
       pistes: {
         overlay: pisteOverlayTexture,
         ungroomed: ungroomedTexture,
+        grid: overlayGrid,
         tint: pisteTint,
         glow: environment.pisteGlow,
         floodlit:
@@ -904,7 +911,7 @@ async function main(): Promise<void> {
         {
           overlay: pisteOverlayTexture,
           ungroomed: ungroomedTexture,
-          grid: { ...near.extent, cellSize: near.cellSize, width: near.width, height: near.height },
+          grid: { ...near.extent, ...overlayGrid },
         },
         { range: roadRange, detailRange: ROADS.detailRange * quality.terrainLod },
       )
