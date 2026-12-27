@@ -567,11 +567,22 @@ export class RoadNetwork {
     }
   }
 
+  /** A tile being built a piece at a time, over as many frames as it takes. */
+  private job: {
+    tile: Tile;
+    detail: boolean;
+    next: number;
+    surface: SurfaceBuilder | null;
+    builder: Builder | null;
+  } | null = null;
+
   /**
-   * Shows the tiles in range of the camera (world position), building at most `budget`
-   * new meshes, nearest first, and drops those well out of range.
+   * Shows the tiles in range of the camera (world position) and drops those well out of
+   * range. New tiles are built nearest first, a road (or snowbank or pole) at a time, until
+   * `budgetMs` is spent: a town's tile can take ~100 ms to build, which at speed used to land
+   * in one frame. At least one piece is built each frame, so building always progresses.
    */
-  update(camera: Vector3, budget = 2): void {
+  update(camera: Vector3, budgetMs = 2): void {
     const east = camera.x;
     const north = -camera.z;
     const { range, detailRange } = this.options;
@@ -579,14 +590,67 @@ export class RoadNetwork {
     for (const t of this.tiles.values()) {
       const de = Math.max(t.col * TILE - east, 0, east - (t.col + 1) * TILE);
       const dn = Math.max(t.row * TILE - north, 0, north - (t.row + 1) * TILE);
-      const d = Math.hypot(de, dn);
+      const d = Math.sqrt(de * de + dn * dn);
       this.keep(t, 'surface', d, range, pending);
       this.keep(t, 'detail', d, detailRange, pending);
     }
-    pending.sort((a, b) => a.d - b.d);
-    for (const { tile, detail } of pending.slice(0, budget)) {
-      if (detail) tile.detail = this.add(this.buildDetail(tile), true);
-      else tile.surface = this.add(this.buildSurface(tile), false);
+    const start = performance.now();
+    for (;;) {
+      if (!this.job) {
+        if (!pending.length) return;
+        // The nearest tile still wanted (the job in hand is finished first, even if a nearer
+        // one has come into range since: switching would waste what's built).
+        let best = -1;
+        for (let i = 0; i < pending.length; i++) {
+          const p = pending[i]!;
+          if (p.detail ? p.tile.detail : p.tile.surface) continue; // built this update
+          if (best < 0 || p.d < pending[best]!.d) best = i;
+        }
+        if (best < 0) return;
+        const [{ tile, detail }] = pending.splice(best, 1) as [(typeof pending)[number]];
+        this.job = {
+          tile,
+          detail,
+          next: 0,
+          surface: detail ? null : new SurfaceBuilder(),
+          builder: detail ? new Builder() : null,
+        };
+      }
+      const job = this.job;
+      const t = job.tile;
+      {
+        // Gone out of range while it was being built (flying fast): drop it.
+        const de = Math.max(t.col * TILE - east, 0, east - (t.col + 1) * TILE);
+        const dn = Math.max(t.row * TILE - north, 0, north - (t.row + 1) * TILE);
+        if (Math.sqrt(de * de + dn * dn) >= (job.detail ? detailRange : range)) {
+          this.job = null;
+          continue;
+        }
+      }
+      const pieces = job.detail ? t.banks.length + t.poles.length : t.strips.length;
+      if (job.next < pieces) {
+        if (job.detail) {
+          if (job.next < t.banks.length) snowbank(job.builder!, t.banks[job.next]!, this.ground);
+          else pole(job.builder!, t.poles[job.next - t.banks.length]!, this.ground);
+        } else job.surface!.strip(t.strips[job.next]!, this.ground);
+        job.next++;
+      }
+      if (job.next >= pieces) {
+        this.job = null;
+        // Still wanted? (It may have gone out of range while it was being built.)
+        if (job.detail ? !t.detail : !t.surface) {
+          const g = (job.detail ? job.builder! : job.surface!).geometry();
+          g.computeBoundingSphere();
+          const mesh = this.add(g, job.detail);
+          if (job.detail) t.detail = mesh;
+          else t.surface = mesh;
+          // Hidden again if the camera has left its range meanwhile; dropped next update.
+          const de = Math.max(t.col * TILE - east, 0, east - (t.col + 1) * TILE);
+          const dn = Math.max(t.row * TILE - north, 0, north - (t.row + 1) * TILE);
+          mesh.visible = Math.sqrt(de * de + dn * dn) < (job.detail ? detailRange : range);
+        }
+      }
+      if (performance.now() - start > budgetMs) return;
     }
   }
 
@@ -622,23 +686,6 @@ export class RoadNetwork {
     mesh.matrixAutoUpdate = false;
     this.root.add(mesh);
     return mesh;
-  }
-
-  private buildSurface(t: Tile): BufferGeometry {
-    const b = new SurfaceBuilder();
-    for (const s of t.strips) b.strip(s, this.ground);
-    const g = b.geometry();
-    g.computeBoundingSphere();
-    return g;
-  }
-
-  private buildDetail(t: Tile): BufferGeometry {
-    const b = new Builder();
-    for (const bank of t.banks) snowbank(b, bank, this.ground);
-    for (const p of t.poles) pole(b, p, this.ground);
-    const g = b.geometry();
-    g.computeBoundingSphere();
-    return g;
   }
 
   dispose(): void {
