@@ -52,6 +52,18 @@ const VARIANTS = {
     on: `sim.nearTerrain.object.visible = false;`,
     off: `sim.nearTerrain.object.visible = true;`,
   },
+  'near-no-cast': {
+    on: `sim.nearTerrain.object.traverse((o) => { if (o.isMesh) o.castShadow = false; });`,
+    off: `sim.nearTerrain.object.traverse((o) => { if (o.isMesh) o.castShadow = true; });`,
+  },
+  // The near terrain's shading cost: drawn with a plain lit material instead (same geometry).
+  'near-plain-material': {
+    on:
+      `const m = sim.nearTerrain.object.children[0].material; sim.__nearMat = m; ` +
+      `sim.__plain ??= new m.constructor({ side: m.side }); ` +
+      `sim.nearTerrain.object.traverse((o) => { if (o.isMesh) o.material = sim.__plain; });`,
+    off: `sim.nearTerrain.object.traverse((o) => { if (o.isMesh) o.material = sim.__nearMat; });`,
+  },
   'no-forest': { on: `sim.forest.root.visible = false;`, off: `sim.forest.root.visible = true;` },
   'half-pixels': {
     on: `sim.__ratio = sim.renderer.getPixelRatio(); sim.renderer.setPixelRatio(sim.__ratio * 0.707);`,
