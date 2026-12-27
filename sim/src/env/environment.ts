@@ -25,6 +25,13 @@ import {
   weatherFogDensity,
 } from '../render/look';
 import { aerialHaze, HazeUniforms } from './aerial-haze';
+import {
+  type CascadeStamp,
+  cascadeStale,
+  FAR_SHADOW_LAYER,
+  type ShadowView,
+  stampOf,
+} from './shadow-cadence';
 import { SkyLight } from './sky-light';
 import { type SunPosition, sunPosition } from './sun-position';
 import { CLEAR, type Conditions } from './weather';
@@ -314,6 +321,63 @@ export class Environment {
     this.sky.position.copy(camera.position);
     this.dome.position.copy(camera.position);
     this.skyImage?.update(dt);
+    this.updateShadows(camera);
+  }
+
+  /** Off: every cascade, with every caster, every frame (as before; for A/B profiling). */
+  cachedShadows = true;
+  /** Far cascades re-rendered this frame (for profiling). */
+  farCascadesDrawn = 0;
+  private shadowFrame = 0;
+  private readonly cascadeStamps: (CascadeStamp | null)[] = [];
+  private readonly shadowView: ShadowView = {
+    position: new Vector3(),
+    quaternion: { x: 0, y: 0, z: 0, w: 1 },
+    fov: 0,
+    aspect: 1,
+    sun: new Vector3(),
+    frame: 0,
+  };
+
+  /**
+   * The far cascades (`shadow-cadence.ts`): only terrain and buildings cast into them, and
+   * they're re-rendered only once the view has moved or turned enough. Their cascade lights
+   * exist once the first frame has built the shadow node.
+   */
+  private updateShadows(camera: Camera): void {
+    const node = this.sunLight.shadow.shadowNode as CSMShadowNode | null;
+    const lights = node?.lights ?? [];
+    this.shadowFrame++;
+    this.farCascadesDrawn = 0;
+    if (!this.sunLight.castShadow || lights.length < 2) return;
+    if (!this.cachedShadows) {
+      for (const l of lights) {
+        l.shadow!.autoUpdate = true;
+        l.shadow!.camera.layers.set(0);
+      }
+      this.cascadeStamps.length = 0;
+      return;
+    }
+    const view = this.shadowView;
+    view.position = camera.position;
+    view.quaternion = camera.quaternion;
+    const persp = camera as Camera & { fov?: number; aspect?: number };
+    view.fov = persp.fov ?? 0;
+    view.aspect = persp.aspect ?? 1;
+    (view.sun as Vector3).copy(this.sunLight.position).normalize();
+    view.frame = this.shadowFrame;
+    for (let i = 1; i < lights.length; i++) {
+      const shadow = lights[i]!.shadow!;
+      if (shadow.autoUpdate) {
+        shadow.autoUpdate = false;
+        shadow.camera.layers.set(FAR_SHADOW_LAYER);
+      }
+      if (cascadeStale(i, this.cascadeStamps[i] ?? null, view)) {
+        shadow.needsUpdate = true;
+        this.cascadeStamps[i] = stampOf(view);
+        this.farCascadesDrawn++;
+      }
+    }
   }
 
   private readonly cloudTint = new Color();

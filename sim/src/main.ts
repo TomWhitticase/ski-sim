@@ -2611,6 +2611,7 @@ async function main(): Promise<void> {
       showClock();
     }
     environment.update(camera, dt);
+    prof.note('#far-cascades', environment.farCascadesDrawn);
     // The weather where the camera is: refreshed a few times a second, gusting every frame.
     weatherClock += dt;
     if (weather.day && weatherClock - weatherChecked > 0.25) {

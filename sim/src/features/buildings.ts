@@ -23,6 +23,7 @@ import {
   Vector2,
 } from 'three/webgpu';
 
+import { FAR_SHADOW_LAYER } from '../env/shadow-cadence';
 import type { Building } from './types';
 
 /** Facade styles, chosen per building and drawn by the shader. Huts (mountain
@@ -407,6 +408,7 @@ export function createBuildings(
   const mesh = new Mesh(buildBuildingGeometry(buildings), createBuildingMaterial(windowLight));
   mesh.name = 'buildings';
   mesh.castShadow = true;
+  mesh.layers.enable(FAR_SHADOW_LAYER); // casts into every cascade, not only the nearest
   mesh.receiveShadow = true;
   return mesh;
 }
