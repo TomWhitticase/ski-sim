@@ -370,7 +370,7 @@ export function createEntries(d: ToggleDeps): Entry[] {
       id: 'paraglider',
       label: 'Paraglider',
       kind: 'action',
-      hint: 'Open a wing and fly on, keeping your speed',
+      hint: 'Run a wing up on a slope, or open it in the air',
       group: 'go',
       key: { code: 'KeyP', glyph: 'P' },
       icon: 'glider',

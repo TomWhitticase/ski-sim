@@ -333,3 +333,35 @@ export function aircraftWindLevel(airspeed: number, cockpit: boolean, weatherWin
   const outside = cockpit ? 0.3 * weatherWindLevel(weatherWind) : weatherWindLevel(weatherWind);
   return Math.min(cockpit ? 0.3 : 0.75, Math.hypot(rushing, outside));
 }
+
+/** A paragliding vario's voice: beeps while climbing, a low tone sinking fast, silent between. */
+export interface VarioSound {
+  /** 0 when silent. */
+  level: number;
+  /** Tone (Hz). */
+  pitch: number;
+  /** Beeps a second (0: a steady tone). */
+  rate: number;
+  /** Share of each beep cycle sounding. */
+  duty: number;
+}
+
+/** Climbing above this (m/s) starts the beeps; sinking faster than this sounds the sink tone. */
+export const VARIO = { climb: 0.1, sink: -2.5, level: 0.045 };
+
+/**
+ * Like real varios (Flytec, Skytraxx): over `VARIO.climb` it beeps, higher and faster the
+ * stronger the climb (~700 Hz and 2.5 beeps a second at 0.5 m/s, ~1,300 Hz and 7 a second
+ * at 5); under `VARIO.sink` a steady tone falling with the sink (~420 Hz at 3 m/s down).
+ */
+export function varioSound(climb: number): VarioSound {
+  if (climb > VARIO.climb) {
+    const c = Math.min(climb, 6);
+    return { level: VARIO.level, pitch: 640 + 130 * c, rate: 2 + c, duty: 0.55 - 0.03 * c };
+  }
+  if (climb < VARIO.sink) {
+    const s = Math.min(-climb, 10);
+    return { level: VARIO.level * 0.8, pitch: Math.max(200, 500 - 28 * s), rate: 0, duty: 1 };
+  }
+  return { level: 0, pitch: 600, rate: 0, duty: 0 };
+}
