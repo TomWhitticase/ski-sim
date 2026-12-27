@@ -1,4 +1,4 @@
-import { attribute, float, mix, uniform } from 'three/tsl';
+import { abs, attribute, float, min, mix, uniform } from 'three/tsl';
 import {
   Bone,
   BufferAttribute,
@@ -85,15 +85,25 @@ const ACCENT = linear(0xff7a1a);
 /** Jacket regions: the colour is the material's jacket uniform (a = 1 in `tint`). */
 const JACKET: RGB = [1, 1, 1];
 
+/**
+ * A vertex's colour: fixed (`region` 0, its rgb), or one of the outfit's colours (`tint`'s a:
+ * 1 jacket, 2 trousers, 3 gloves), from the material's uniforms.
+ */
+const enum Region {
+  Fixed = 0,
+  Jacket = 1,
+  Pants = 2,
+  Gloves = 3,
+}
 interface Tint {
   rgb: RGB;
-  jacket: boolean;
+  region: Region;
 }
-const tint = (rgb: RGB, jacket = false): Tint => ({ rgb, jacket });
-const T_JACKET = tint(JACKET, true);
-const T_PANTS = tint(PANTS);
+const tint = (rgb: RGB, region = Region.Fixed): Tint => ({ rgb, region });
+const T_JACKET = tint(JACKET, Region.Jacket);
+const T_PANTS = tint(PANTS, Region.Pants);
 const T_DARK = tint(DARK);
-const T_GLOVE = tint(GLOVE);
+const T_GLOVE = tint(GLOVE, Region.Gloves);
 const T_ACCENT = tint(ACCENT);
 
 /** Up to two bone influences (the rest are zero). */
@@ -111,7 +121,7 @@ class Builder {
   vertex(p: Vector3, n: Vector3, t: Tint, w: Weights): number {
     this.pos.push(p.x, p.y, p.z);
     this.nrm.push(n.x, n.y, n.z);
-    this.tint.push(...t.rgb, t.jacket ? 1 : 0);
+    this.tint.push(...t.rgb, t.region);
     const [a, wa, b, wb] = w;
     if (wb <= 1e-6 || a === b) {
       this.skin.push(a, 0, 0, 0);
@@ -273,7 +283,7 @@ function loft(
     const tt = r.tint((a0 + a1) / 2);
     const part = r.part;
     for (const k of t.v) {
-      const key = `${k}|${tt.rgb.join()}|${tt.jacket}`;
+      const key = `${k}|${tt.rgb.join()}|${tt.region}`;
       let id = emitted.get(key);
       if (id === undefined) {
         id = out.vertex(P[k]!, normals[k]!, tt, rings[ringOf(k)]!.w);
@@ -652,6 +662,8 @@ export class SkierBody {
   readonly legs: SkinnedMesh;
   readonly material: MeshStandardNodeMaterial;
   private readonly jacket = uniform(new Color(0x0b7285));
+  private readonly pants = uniform(new Color(0x25282c));
+  private readonly gloves = uniform(new Color(0x353a40));
   private readonly rest: Rest[];
   /** Each limb's last bend axis, for a straight limb whose IK plane is undefined. */
   private readonly bendAxes: Vector3[] = [X, X, X.clone().negate(), X.clone().negate()].map((v) =>
@@ -672,8 +684,14 @@ export class SkierBody {
     this.skeleton = new Skeleton(this.bones, inverses);
     const t = attribute<'vec4'>('tint', 'vec4');
     this.material = new MeshStandardNodeMaterial({ roughness: 0.8 });
-    this.material.colorNode = mix(t.rgb, this.jacket, t.a);
-    this.material.roughnessNode = mix(float(0.85), float(0.62), t.a);
+    // One weight per region (exactly 1 on its own code, 0 on the others).
+    const w = (k: number) => float(1).sub(min(abs(t.a.sub(k)), float(1)));
+    this.material.colorNode = t.rgb
+      .mul(w(Region.Fixed))
+      .add(this.jacket.mul(w(Region.Jacket)))
+      .add(this.pants.mul(w(Region.Pants)))
+      .add(this.gloves.mul(w(Region.Gloves)));
+    this.material.roughnessNode = mix(float(0.85), float(0.62), w(Region.Jacket));
     const make = (g: BufferGeometry, name: string) => {
       const m = new SkinnedMesh(g, this.material);
       m.name = name;
@@ -695,6 +713,14 @@ export class SkierBody {
 
   setJacket(colour: string | number): void {
     this.jacket.value.set(colour);
+  }
+
+  setPants(colour: string | number): void {
+    this.pants.value.set(colour);
+  }
+
+  setGloves(colour: string | number): void {
+    this.gloves.value.set(colour);
   }
 
   /** Pose every bone from the joints. */

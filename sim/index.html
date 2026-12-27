@@ -179,6 +179,7 @@
             <button id="title-play" class="btn btn-primary" type="button">Play</button>
             <button id="open-multiplayer" class="btn" type="button">Multiplayer</button>
             <button id="open-ski-setup" class="btn" type="button">Ski setup</button>
+            <button id="open-wardrobe" class="btn" type="button">Wardrobe</button>
             <button id="open-settings" class="btn" type="button">Options</button>
           </div>
         </div>
@@ -255,6 +256,7 @@
             <button id="pause-multiplayer" class="pause-item" type="button">
               Multiplayer <kbd>N</kbd>
             </button>
+            <button id="pause-wardrobe" class="pause-item" type="button">Wardrobe</button>
             <button id="pause-options" class="pause-item" type="button">
               Options <kbd>O</kbd>
             </button>
@@ -295,6 +297,7 @@
           <button type="button" data-tab="opt-graphics">Graphics</button>
           <button type="button" data-tab="opt-controls">Controls</button>
           <button type="button" data-tab="opt-ski">Ski setup <kbd>G</kbd></button>
+          <button type="button" data-tab="opt-wardrobe">Wardrobe</button>
           <button type="button" data-tab="opt-rules">Rules</button>
           <button type="button" data-tab="opt-time" data-needs-map disabled>
             Time of day <kbd>T</kbd>
@@ -616,6 +619,24 @@
           <div class="modal-body ski-setup"></div>
           <footer class="modal-footer">
             <button class="setup-reset btn" type="button">Reset to All-mountain</button>
+            <button class="modal-close btn btn-primary" type="button">Done</button>
+          </footer>
+        </section>
+
+        <section id="opt-wardrobe" class="hub-panel" hidden>
+          <header class="hub-head">
+            <h2>Wardrobe</h2>
+            <p>What your skier wears; others in your party see it too</p>
+          </header>
+          <div class="modal-body wardrobe">
+            <div class="wardrobe-preview">
+              <canvas aria-label="Your skier (drag to turn)"></canvas>
+              <span class="lab">Drag to turn</span>
+            </div>
+            <div class="wardrobe-choices"></div>
+          </div>
+          <footer class="modal-footer">
+            <button class="wardrobe-reset btn" type="button">Reset</button>
             <button class="modal-close btn btn-primary" type="button">Done</button>
           </footer>
         </section>
