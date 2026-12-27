@@ -446,7 +446,10 @@ for (let r = 0; r < repeat; r++)
       if (rec.cascades)
         console.log(
           `    cached shadow cascades drawn since loading (${rec.frames} frames): ` +
-            [...rec.cascades].map((n, i) => (i ? `#${i} ${n ?? 0}` : '')).filter(Boolean).join(', '),
+            [...rec.cascades]
+              .map((n, i) => (i ? `#${i} ${n ?? 0}` : ''))
+              .filter(Boolean)
+              .join(', '),
         );
     }
     await page.close();

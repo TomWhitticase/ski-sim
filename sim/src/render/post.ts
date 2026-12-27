@@ -110,7 +110,9 @@ export class PostFx {
           const n = vec4(0, 0, 0, 0).toVar();
           // Beyond AO's reach and in the sky: none (a zero normal, which the denoise skips).
           If(depth.r.greaterThanEqual(cut), () => {
-            n.assign(vec4(getNormalFromDepth(uv(), depth.value as unknown as Node, projectionInverse), 1));
+            n.assign(
+              vec4(getNormalFromDepth(uv(), depth.value as unknown as Node, projectionInverse), 1),
+            );
           });
           return n;
         })(),
