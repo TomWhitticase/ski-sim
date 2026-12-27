@@ -430,6 +430,9 @@ async function main(): Promise<void> {
     signposts?.setHintEnabled(displaySettings.signReadout);
     registry.changed('sign-readout');
   };
+  // Fullscreen (I, Quick settings, the touch tool) also ends with Esc or the browser's own
+  // controls: every surface re-reads it.
+  document.addEventListener('fullscreenchange', () => registry.changed('fullscreen'));
   // Graphics (Options → Graphics): the preset/options are persisted at once; terrain detail
   // is baked into the terrain material at load, so "Apply & reload" reloads into the current
   // area (the saved pose restores the position). The screen effects apply at once
