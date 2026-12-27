@@ -366,17 +366,26 @@ export class Environment {
     view.aspect = persp.aspect ?? 1;
     (view.sun as Vector3).copy(this.sunLight.position).normalize();
     view.frame = this.shadowFrame;
+    // At most one far cascade a frame, the one drawn longest ago (a turn makes both stale
+    // at once; drawing both in one frame was a dropped frame): the other is drawn next
+    // frame, and its old map is still right where it covers.
+    let pick = -1;
     for (let i = 1; i < lights.length; i++) {
       const shadow = lights[i]!.shadow!;
       if (shadow.autoUpdate) {
         shadow.autoUpdate = false;
         shadow.camera.layers.set(FAR_SHADOW_LAYER);
       }
-      if (cascadeStale(i, this.cascadeStamps[i] ?? null, view)) {
-        shadow.needsUpdate = true;
-        this.cascadeStamps[i] = stampOf(view);
-        this.farCascadesDrawn++;
-      }
+      const stamp = this.cascadeStamps[i] ?? null;
+      if (!cascadeStale(i, stamp, view)) continue;
+      const age = stamp ? view.frame - stamp.frame : Infinity;
+      const best = this.cascadeStamps[pick];
+      if (pick < 0 || age > (best ? view.frame - best.frame : Infinity)) pick = i;
+    }
+    if (pick > 0) {
+      lights[pick]!.shadow!.needsUpdate = true;
+      this.cascadeStamps[pick] = stampOf(view);
+      this.farCascadesDrawn = 1;
     }
   }
 

@@ -20,8 +20,13 @@ export const SHADOW_CADENCE = {
   fov: 0.2,
   /** Sun movement (radians of its direction) that re-renders them. */
   sun: 0.0005,
-  /** They're re-rendered at least this often (frames), staggered so it's never both at once. */
-  maxFrames: 90,
+  /**
+   * They're re-rendered at least this often (frames), staggered so it's never both at once:
+   * a safety net for casters that change without the view moving (terrain chunks
+   * loading). A redraw costs a frame or two of GPU time, so not often: at 90 frames it
+   * was a dropped frame every 1.5 s standing still.
+   */
+  maxFrames: 600,
 };
 
 /** The view a cascade's map was last rendered for. */
@@ -95,5 +100,5 @@ export function cascadeStale(
   const sdz = s.z - stamp.sz;
   if (sdx * sdx + sdy * sdy + sdz * sdz > cadence.sun * cadence.sun) return true;
   // Staggered by cascade, so two periodic refreshes never land on one frame.
-  return view.frame - stamp.frame >= cadence.maxFrames + index * 7;
+  return view.frame - stamp.frame >= cadence.maxFrames + index * 37;
 }

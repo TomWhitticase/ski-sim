@@ -49,7 +49,7 @@ describe('cascadeStale', () => {
   });
 
   it('refreshes now and then, never two cascades on one frame', () => {
-    const at = (i: number) => 100 + SHADOW_CADENCE.maxFrames + i * 7;
+    const at = (i: number) => 100 + SHADOW_CADENCE.maxFrames + i * 37;
     expect(cascadeStale(1, stamp, view({ frame: at(1) - 1 }))).toBe(false);
     expect(cascadeStale(1, stamp, view({ frame: at(1) }))).toBe(true);
     expect(cascadeStale(2, stamp, view({ frame: at(1) }))).toBe(false);
