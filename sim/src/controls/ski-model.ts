@@ -3,7 +3,6 @@ import {
   BoxGeometry,
   BufferAttribute,
   BufferGeometry,
-  CapsuleGeometry,
   CylinderGeometry,
   DoubleSide,
   Euler,
@@ -15,7 +14,6 @@ import {
   MeshStandardNodeMaterial,
   Quaternion,
   Shape,
-  SphereGeometry,
   TorusGeometry,
   Vector2,
   Vector3,
@@ -33,6 +31,8 @@ import {
 } from './board-stance';
 import { DEFAULT_BOARD_SETUP, type BoardSetup } from './discipline';
 import { headGeometries } from './skier-head';
+import { type BodyPose, SkierBody } from './skier-body';
+import { gearMaterial, mergeParts, place, shared } from './skier-gear';
 import { DEFAULT_SETUP, type SkiDimensions, type SkiSetup, skiDimensions } from './ski-setup';
 import type { SkiPose, Stance } from './ski-stance';
 
@@ -168,17 +168,25 @@ export class SkierModel {
   private readonly chest = new Group();
   private readonly head = new Group();
   private readonly poles: Group[] = [];
-  private readonly limbs: {
-    thigh: Mesh;
-    shin: Mesh;
-    knee: Mesh;
-    upperArm: Mesh;
-    forearm: Mesh;
-    elbow: Mesh;
-    cuff: Mesh;
-  }[] = [];
+  /** The skinned body (torso, arms, legs and gloves): three draw calls on one skeleton. */
+  readonly body: SkierBody;
+  /** Where the joints went in the last `apply` (the model root's frame). */
+  readonly joints: BodyPose = {
+    pelvis: new Vector3(),
+    pelvisQ: new Quaternion(),
+    chestQ: new Quaternion(),
+    hips: [new Vector3(), new Vector3()],
+    knees: [new Vector3(), new Vector3()],
+    ankles: [new Vector3(), new Vector3()],
+    shoulders: [new Vector3(), new Vector3()],
+    elbows: [new Vector3(), new Vector3()],
+    palms: [new Vector3(), new Vector3()],
+    hands: [null, null],
+  };
   private readonly skis: { left: SkiRig; right: SkiRig };
-  private skiGeometry = createSkiGeometry();
+  /** The ski with its bindings (shared by every skier until a setup reshapes it). */
+  private skiGeometry = DEFAULT_SKI();
+  private gear!: MeshStandardNodeMaterial;
   /** Skis and bindings without the boots (stowed in a cabin's rack). */
   private readonly skiParts: Mesh[] = [];
   private stowed = false;
@@ -199,17 +207,8 @@ export class SkierModel {
   private readonly bindings: Group[] = [];
   private boardDeck!: Mesh;
   private boardGeometry!: BufferGeometry;
-  /** The gloved fists on the pole grips (hidden while the hands hold the controller). */
-  private readonly fists: Mesh[] = [];
-  /** Gloves on the boarder's bare hands (skiers wear theirs on the pole grips instead). */
-  private readonly boardGloves: Group[] = [];
-  /** A skier's gloves on the pole grips, and on bare hands (no poles in them). */
-  private readonly poleGloves: Group[] = [];
-  private readonly handGloves: Group[] = [];
   /** No poles at all (a paraglider pilot holds the brake toggles). */
   private poleless = false;
-  /** Whether the upper body (arms, so also the board gloves) is shown (false in first person). */
-  private upperArmsVisible = true;
   private readonly controller = createDroneController();
   private flyingDrone = false;
   /** The stance and balance line last applied (what a remote copy needs to match it). */
@@ -219,76 +218,36 @@ export class SkierModel {
   constructor() {
     const mat = (color: number, roughness: number, metalness = 0) =>
       new MeshStandardNodeMaterial({ color, roughness, metalness });
-    const skiMat = new MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.3 });
     const binding = mat(0x2b2d31, 0.45, 0.3);
     const bindingMetal = mat(0xb8bcc2, 0.35, 0.8);
-    const shell = mat(0x30353b, 0.35, 0.1);
     const cuff = mat(0xe8590c, 0.45);
-    const buckle = mat(0xced4da, 0.3, 0.8);
-    const glove = mat(0x353a40, 0.85);
-    const poleShaft = mat(0xadb5bd, 0.3, 0.8);
-    const poleGrip = mat(0x212529, 0.8);
-
-    const plate = new BoxGeometry(0.072, 0.014, 0.42);
-    const toe = new BoxGeometry(0.068, 0.045, 0.085);
-    const heel = new BoxGeometry(0.07, 0.06, 0.11);
-    const brake = new BoxGeometry(0.115, 0.008, 0.012);
-    const sole = bootPiece(BOOT_SOLE_PROFILE, 0.1, 0.004);
-    const lower = bootPiece(BOOT_SHELL_PROFILE, 0.104, 0.012);
-    const upperCuff = bootPiece(BOOT_CUFF_PROFILE, 0.112, 0.012);
-    const strapGeometry = bootPiece(BOOT_STRAP_PROFILE, 0.118, 0.004);
-    const buckleGeometry = new BoxGeometry(0.03, 0.012, 0.04);
+    // Every rigid piece of gear (ski and bindings, boot shell, boot cuff, pole) is one
+    // vertex-coloured mesh: one material, a draw call each.
+    const gear = gearMaterial();
+    this.gear = gear;
 
     const makeSki = (side: -1 | 1): SkiRig => {
       const group = new Group();
-      const parts: Mesh[] = [];
-      const add = (
-        geometry: BufferGeometry,
-        material: MeshStandardNodeMaterial,
-        x: number,
-        y: number,
-        z: number,
-        parent: Group = group,
-      ) => {
-        const mesh = new Mesh(geometry, material);
-        mesh.position.set(x, y, z).sub(parent === group ? ORIGIN : CUFF_PIVOT);
-        parent.add(mesh);
-        parts.push(mesh);
-        return mesh;
+      const mesh = (geometry: BufferGeometry, parent: Group) => {
+        const m = new Mesh(geometry, gear);
+        m.castShadow = true;
+        parent.add(m);
+        return m;
       };
-      const ski = add(this.skiGeometry, skiMat, 0, 0, 0);
-      const top = UNDERFOOT;
-      add(plate, binding, 0, top + 0.007, 0);
-      add(toe, binding, 0, top + 0.035, -0.2);
-      add(heel, binding, 0, top + 0.042, 0.19);
-      add(brake, bindingMetal, 0, top + 0.02, 0.13);
-      this.skiParts.push(...parts);
-      // Boot (side profiles extruded across, edges rounded): a rubber sole with toe and
-      // heel lugs, the shell round the foot, a forward-leaning cuff with a power strap,
-      // and buckles on the outside of the instep and cuff.
-      const bootBase = BOOT_SOLE;
-      add(sole, binding, 0, bootBase, 0);
-      add(lower, shell, 0, bootBase, 0);
-      // The cuff (with its strap and buckles) pivots on the ankle rivets, like a real boot.
+      // Ski and bindings (stowed together in a cabin).
+      const ski = mesh(this.skiGeometry, group);
+      ski.name = 'ski';
+      this.skiParts.push(ski);
+      // Boot (side profiles extruded across, edges rounded): a rubber sole with toe and heel
+      // lugs, the shell round the foot and buckles over the instep...
+      mesh(bootShellGeometry(side), group).name = 'boot';
+      // ...and the forward-leaning cuff with its power strap and buckles, pivoting on the
+      // ankle rivets like a real boot.
       const cuffGroup = new Group();
       cuffGroup.name = side === -1 ? 'boot-cuff-left' : 'boot-cuff-right';
       cuffGroup.position.copy(CUFF_PIVOT);
       group.add(cuffGroup);
-      add(upperCuff, cuff, 0, bootBase, 0, cuffGroup);
-      add(strapGeometry, binding, 0, bootBase, 0, cuffGroup);
-      for (const [y, z, tilt] of BOOT_BUCKLES) {
-        const onCuff = y > 0.18;
-        const b = add(
-          buckleGeometry,
-          buckle,
-          side * 0.058,
-          bootBase + y,
-          z,
-          onCuff ? cuffGroup : group,
-        );
-        b.rotation.x = tilt;
-      }
-      for (const p of parts) p.castShadow = true;
+      mesh(bootCuffGeometry(side), cuffGroup);
       group.position.x = side * 0.11;
       group.name = side === -1 ? 'ski-left' : 'ski-right';
       this.root.add(group);
@@ -319,23 +278,19 @@ export class SkierModel {
     this.board.visible = false;
     this.root.add(this.board);
 
-    this.buildFigure(mat, poleShaft, poleGrip, glove);
+    this.body = new SkierBody(this.figure);
+    this.buildFigure(mat);
   }
 
   private buildFigure(
     mat: (color: number, roughness: number, metalness?: number) => MeshStandardNodeMaterial,
-    poleShaft: MeshStandardNodeMaterial,
-    poleGrip: MeshStandardNodeMaterial,
-    glove: MeshStandardNodeMaterial,
   ): void {
-    const jacket = mat(JACKET, 0.65); // deep teal shell, or a player's colour
-    this.jacket = jacket;
-    const jacketDark = mat(0x16191d, 0.7);
-    const accent = mat(0xff7a1a, 0.5);
-    const pants = mat(0x25282c, 0.85);
     const helmet = mat(0x23272c, 0.5);
     const gaiter = mat(0x495057, 0.95);
     const frame = mat(0x101113, 0.4);
+    // The goggle strap is in the jacket's colour.
+    const strap = mat(JACKET, 0.65);
+    this.strap = strap;
     const lens = new MeshStandardNodeMaterial({
       vertexColors: true,
       emissive: 0x4a1800,
@@ -352,45 +307,9 @@ export class SkierModel {
       return m;
     };
 
-    // Torso (chest group pivots at the pelvis).
-    put(this.chest, new Mesh(new SphereGeometry(0.17, 16, 12), pants), 0, 0.02, 0.01).scale.set(
-      1,
-      0.75,
-      0.8,
-    );
-    const torso = put(
-      this.chest,
-      new Mesh(new CapsuleGeometry(0.15, 0.28, 6, 16), jacket),
-      0,
-      0.28,
-      0,
-    );
-    torso.scale.set(1.25, 1, 0.82);
-    const yoke = put(
-      this.chest,
-      new Mesh(new CapsuleGeometry(0.075, 0.3, 4, 12), jacketDark),
-      0,
-      0.44,
-      0.01,
-    );
-    yoke.rotation.z = Math.PI / 2;
-    put(this.chest, new Mesh(new BoxGeometry(0.014, 0.34, 0.012), jacketDark), 0, 0.27, -0.126);
-    put(this.chest, new Mesh(new BoxGeometry(0.05, 0.022, 0.01), accent), 0.07, 0.37, -0.118);
-    put(this.chest, new Mesh(new CylinderGeometry(0.075, 0.095, 0.09, 16), jacket), 0, 0.53, 0);
-    // A ball at each shoulder the upper arm runs into, so the sleeve's end never shows as a
-    // flat disc sticking out of the yoke when the arm swings forward or out.
-    for (const side of [-1, 1]) {
-      put(
-        this.chest,
-        new Mesh(new SphereGeometry(SHOULDER_BALL, 14, 10), jacket),
-        side * 0.2,
-        0.44,
-        0,
-      );
-    }
-
-    // Head: helmet (peak, vents, ear pads), goggles with the strap in the jacket's colour,
-    // and a neck gaiter up to the goggles.
+    // Head (on the chest, which pivots at the pelvis): helmet (peak, vents, ear pads), goggles
+    // with the strap in the jacket's colour, and a neck gaiter up to the goggles. The torso,
+    // arms, legs and gloves are the skinned body.
     const head = this.head;
     head.position.set(0, 0.67, -0.01);
     const parts = headGeometries();
@@ -401,113 +320,25 @@ export class SkierModel {
       [parts.helmet, helmet],
       [parts.frame, frame],
       [parts.lens, lens],
-      [parts.strap, jacket],
+      [parts.strap, strap],
     ] as const)
       put(head, new Mesh(geometry, material));
     this.chest.add(head);
     this.controller.root.visible = false;
     this.chest.add(this.controller.root);
     this.figure.add(this.chest);
-
-    // Limbs: unit cylinders stretched between joints each frame.
-    const limb = (r1: number, r2: number, material: MeshStandardNodeMaterial) => {
-      const m = shade(new Mesh(new CylinderGeometry(r2, r1, 1, 12), material));
-      this.figure.add(m);
-      return m;
-    };
-    // The pants' lower legs end in a bell over the top of the boot cuff (ski pants go over the
-    // boots), open at the hem, so the boot never cuts through the leg.
-    const hemPants = pants.clone();
-    hemPants.side = DoubleSide;
-    const shinGeometry = limbGeometry(SHIN_PROFILE);
-    const joint = (r: number, material: MeshStandardNodeMaterial) => {
-      const m = shade(new Mesh(new SphereGeometry(r, 12, 8), material));
-      this.figure.add(m);
-      return m;
-    };
-    for (let i = 0; i < 2; i++) {
-      const sfx = i === 0 ? 'left' : 'right';
-      const shin = shade(new Mesh(shinGeometry, hemPants)); // flares over the boot cuff
-      this.figure.add(shin);
-      shin.name = `shin-${sfx}`;
-      const thigh = limb(0.088, 0.074, pants);
-      thigh.name = `thigh-${sfx}`;
-      const knee = joint(0.078, pants);
-      knee.name = `knee-${sfx}`;
-      const upperArm = limb(0.062, 0.055, jacket);
-      upperArm.name = `upperarm-${sfx}`;
-      const forearm = limb(0.055, 0.05, jacket);
-      forearm.name = `forearm-${sfx}`;
-      const elbow = joint(0.058, jacket);
-      elbow.name = `elbow-${sfx}`;
-      this.limbs.push({
-        thigh,
-        shin,
-        knee,
-        upperArm,
-        forearm,
-        elbow,
-        cuff: Object.assign(limb(0.052, 0.052, jacketDark), { name: `cuff-${sfx}` }),
-      });
-    }
     this.figure.name = 'body';
     this.chest.name = 'chest';
     this.head.name = 'head';
     this.root.add(this.figure);
 
-    // One set of shared glove geometry for every mitt (two pole fists + two board hands):
-    // a rounded palm, knuckle ridges, a thumb and a flared cuff.
-    const gloveGeo: GloveGeometry = {
-      palm: new SphereGeometry(1, 14, 10),
-      knuckle: new SphereGeometry(0.0125, 8, 6),
-      thumb: new CapsuleGeometry(0.013, 0.03, 4, 8),
-      cuff: new CylinderGeometry(0.04, 0.034, 0.08, 12),
-    };
-    // Skiers' gloves: the same mitt with a gauntlet that flares over the jacket's sleeve. It's
-    // aimed up the forearm each frame (`aimGauntlet`), so the glove and the arm always meet.
-    const skiGloveGeo: GloveGeometry = {
-      ...gloveGeo,
-      cuff: new CylinderGeometry(GAUNTLET.top, GAUNTLET.bottom, GAUNTLET.length, 14),
-    };
-
-    // Poles hang from the hands (gloves on the grips); their pivot is the grip.
+    // Poles hang from the hands (the gloves close round the grips); their pivot is the grip.
     for (let i = 0; i < 2; i++) {
       const pole = new Group();
-      put(pole, new Mesh(new CylinderGeometry(0.009, 0.006, 1.15, 6), poleShaft), 0, -0.575, 0);
-      put(pole, new Mesh(poleGripGeometry(), poleGrip), 0, 0, 0);
-      put(pole, new Mesh(new CylinderGeometry(0.045, 0.045, 0.006, 12), poleGrip), 0, -1.05, 0);
-      // Wrist strap: a loop from the top of the grip, round the back of the glove.
-      const strap = put(pole, new Mesh(new TorusGeometry(0.04, 0.006, 4, 16, Math.PI), poleGrip));
-      strap.position.set(0, 0.07, 0.03);
-      strap.rotation.set(0, Math.PI / 2, -Math.PI / 2);
-      // Gloved fist round the grip: the glove's palm sits where the fist was (y = 0.03). Its
-      // fingers wrap the grip; it turns about the grip to face the elbow (see `apply`).
-      const fist = makeGlove(skiGloveGeo, glove, this.fists);
-      fist.position.copy(FIST);
-      fist.name = 'pole-glove';
-      pole.add(fist);
-      this.poleGloves.push(fist);
+      put(pole, new Mesh(poleGeometry(), this.gear));
+      pole.name = i === 0 ? 'pole-left' : 'pole-right';
       this.root.add(pole);
       this.poles.push(pole);
-    }
-
-    // Boarders ride with bare hands (no poles): give each hand its own glove, posed along the
-    // forearm in `applyBoard`. Hidden until the board discipline is on.
-    for (let i = 0; i < 2; i++) {
-      const g = makeGlove(gloveGeo, glove);
-      g.name = 'board-glove';
-      g.visible = false;
-      this.boardGloves.push(g);
-      this.figure.add(g);
-    }
-    // A skier's hands without poles (holding the drone's controller, a sled's bars, a
-    // glider's brake toggles, or with the poles stowed in a cabin) wear these.
-    for (let i = 0; i < 2; i++) {
-      const g = makeGlove(skiGloveGeo, glove);
-      g.name = 'hand-glove';
-      g.visible = false;
-      this.handGloves.push(g);
-      this.figure.add(g);
     }
   }
 
@@ -531,10 +362,10 @@ export class SkierModel {
 
   /** Reshape the skis (length, widths, rocker, mount) to match a setup. */
   setSkiSetup(setup: SkiSetup): void {
-    const geometry = createSkiGeometry(skiDimensions(setup));
+    const geometry = skiAndBindings(createSkiGeometry(skiDimensions(setup)));
     this.skis.left.ski.geometry = geometry;
     this.skis.right.ski.geometry = geometry;
-    this.skiGeometry.dispose();
+    if (this.skiGeometry !== DEFAULT_SKI()) this.skiGeometry.dispose();
     this.skiGeometry = geometry;
   }
 
@@ -611,7 +442,6 @@ export class SkierModel {
     if (on === this.flyingDrone) return;
     this.flyingDrone = on;
     this.controller.root.visible = on;
-    for (const f of this.fists) f.visible = !on;
     // A frozen body isn't updated: settle it from its last pose into standing still.
     const last = this.lastStance;
     if (on && last) {
@@ -649,25 +479,21 @@ export class SkierModel {
     this.firstPersonLegs = legs;
     this.figure.visible = !firstPerson || legs || !this.snowboard;
     const upper = !firstPerson;
-    const showLegs = !firstPerson || legs;
-    this.upperArmsVisible = upper;
     this.chest.visible = upper;
-    for (const limb of this.limbs) {
-      // The elbow ball rounds off the forearm where it leaves the view.
-      limb.upperArm.visible = upper;
-      for (const m of [limb.forearm, limb.cuff, limb.elbow]) m.visible = upper || !this.snowboard;
-      for (const m of [limb.thigh, limb.shin, limb.knee]) m.visible = showLegs;
-    }
-    for (const g of this.boardGloves) g.visible = upper && this.snowboard;
+    this.body.upper.visible = upper;
+    // A skier's forearms and gloves stay in view (on the poles in the bottom corners).
+    this.body.forearms.visible = upper || !this.snowboard;
+    this.body.legs.visible = !firstPerson || legs;
   }
 
   private firstPerson = false;
   private firstPersonLegs = false;
-  private jacket!: MeshStandardNodeMaterial;
+  private strap!: MeshStandardNodeMaterial;
 
   /** Jacket colour (CSS colour; null = the default teal). Multiplayer: the player's colour. */
   setJacket(colour: string | null): void {
-    this.jacket.color.set(colour ?? JACKET);
+    this.body.setJacket(colour ?? JACKET);
+    this.strap.color.set(colour ?? JACKET);
   }
 
   /**
@@ -699,12 +525,6 @@ export class SkierModel {
     const poles = !this.snowboard && !this.stowed && !this.poleless;
     for (const p of this.skiParts) p.visible = !this.snowboard && !this.stowed;
     for (const p of this.poles) p.visible = poles;
-    // Board gloves show whenever the boarder has bare hands (riding or seated on a lift); skiers
-    // wear theirs on the pole grips. `applyBoard` and the seated arm loop below pose them.
-    for (const g of this.boardGloves) g.visible = this.snowboard && this.upperArmsVisible;
-    // A skier's hands with nothing in them, or holding the controller: gloves of their own.
-    const bareHands = !this.snowboard && (!poles || this.flyingDrone);
-    for (const g of this.handGloves) g.visible = bareHands;
     if (onBoard) {
       this.applyBoard(stance, up);
       return;
@@ -812,17 +632,19 @@ export class SkierModel {
       );
     const hips: Vector3[] = [];
     const knees: Vector3[] = [];
-    this.limbs.forEach((limb, i) => {
+    const joints = this.joints;
+    joints.pelvis.copy(pelvis);
+    joints.pelvisQ.copy(pelvisTurn);
+    joints.chestQ.copy(this.chest.quaternion);
+    for (let i = 0; i < 2; i++) {
       const side = i === 0 ? -1 : 1;
       const hip = new Vector3(side * 0.095, -0.03, 0).applyQuaternion(pelvisTurn).add(pelvis);
       const inside = Math.sign(tilt) === -side ? 1 : 0.5;
       const hint = new Vector3(-ANG_KNEES * inside * Math.sin(tilt), 0.2, -1);
       const knee = solveJoint(hip, ankles[i]!, THIGH, SHIN, hint);
-      stretch(limb.thigh, hip, knee);
-      // The pants end in a bell over the top of the boot cuff.
-      const ankle = ankles[i]!;
-      const hem = scratchV.copy(knee).sub(ankle).normalize().multiplyScalar(HEM).add(ankle);
-      stretch(limb.shin, knee, hem);
+      joints.hips[i]!.copy(hip);
+      joints.knees[i]!.copy(knee);
+      joints.ankles[i]!.copy(ankles[i]!);
       // The cuff follows the shin's forward / back lean in the ski's frame (it's stiff
       // sideways, so it only hinges fore and aft), within the boot's range of flex.
       const rig = i === 0 ? this.skis.left : this.skis.right;
@@ -833,10 +655,9 @@ export class SkierModel {
       const lean = Math.atan2(-shin.z, shin.y);
       // Set all three so no twist survives from the board path's quaternion (y/z stay 0 here).
       rig.cuff.rotation.set(-Math.min(Math.max(lean - CUFF_LEAN, -0.25), 0.55), 0, 0);
-      limb.knee.position.copy(knee);
       hips.push(hip);
       knees.push(knee);
-    });
+    }
     this.clearance.knees = knees[0]!.distanceTo(knees[1]!);
 
     // What the hands and elbows keep clear of: the torso and hips (in the chest's frame) and
@@ -862,7 +683,7 @@ export class SkierModel {
     };
 
     // Arms: shoulder to hand, elbows down and a little out.
-    this.limbs.forEach((limb, i) => {
+    for (let i = 0; i < 2; i++) {
       const side = i === 0 ? -1 : 1;
       const shoulder = new Vector3(side * 0.2, 0.44, 0).applyMatrix4(this.chest.matrix);
       // armReach swings the hands forward and up (planting) or back past the hips (push).
@@ -925,17 +746,8 @@ export class SkierModel {
         this.clearance.elbows[i] = keepOut(elbow.clone(), BODY_R.elbow);
       } else this.clearance.elbows[i] = 1;
       this.clearance.gloves[i] = held ? 1 : keepOut(hand.clone(), BODY_R.glove);
-      stretch(limb.upperArm, shoulder, elbow);
-      limb.elbow.position.copy(elbow);
-
-      // A boarder has bare hands here (seated on a lift): sit a glove on each hand. Skiers wear
-      // their gloves on the pole grips instead, so these stay hidden for them.
-      if (this.snowboard) {
-        const g = this.boardGloves[i]!;
-        const armAxis = hand.clone().sub(elbow).normalize();
-        g.position.copy(hand).addScaledVector(armAxis, 0.03);
-        g.quaternion.setFromUnitVectors(Y_AXIS, armAxis.negate());
-      }
+      joints.shoulders[i]!.copy(shoulder);
+      joints.elbows[i]!.copy(elbow);
 
       const pole = this.poles[i]!;
       if (drone) {
@@ -964,37 +776,22 @@ export class SkierModel {
         this.clearance.tips[i] = tip.y;
       }
 
-      if (this.snowboard) {
-        // A boarder's arm (seated on a lift): the sleeve down to the board glove.
-        const wrist = elbow.clone().lerp(hand, 0.85);
-        stretch(limb.forearm, elbow, wrist);
-        stretch(limb.cuff, wrist, hand);
-        return;
-      }
-      // The glove: on the pole's grip (turned about it to face the elbow), or on the bare hand
-      // along the forearm; its gauntlet aimed up the forearm, and the sleeve tucked into it.
+      // The glove: closed round the pole's grip (turned about it to face the elbow), or on a
+      // bare hand straight on from the forearm. Its gauntlet is on the forearm (the skin).
       const toElbow = elbow.clone().sub(hand).normalize();
-      let palm: Vector3;
       if (poles && !drone) {
-        const fist = this.poleGloves[i]!;
         pole.updateMatrix();
-        const q = scratchQ.copy(pole.quaternion).invert();
-        const d = toElbow.clone().applyQuaternion(q); // in the pole's frame
-        fist.rotation.set(0, Math.atan2(d.x, d.z), 0);
-        aimGauntlet(fist, d.applyAxisAngle(Y_AXIS, -fist.rotation.y));
-        palm = FIST.clone().applyMatrix4(pole.matrix);
+        const d = toElbow.applyQuaternion(scratchQ.copy(pole.quaternion).invert()); // pole frame
+        joints.palms[i]!.copy(FIST).applyMatrix4(pole.matrix);
+        joints.hands[i] = (joints.hands[i] ?? new Quaternion())
+          .copy(pole.quaternion)
+          .multiply(scratchQ.setFromAxisAngle(Y_AXIS, Math.atan2(d.x, d.z)));
       } else {
-        const g = this.handGloves[i]!;
-        palm = hand.clone().addScaledVector(toElbow, -0.03);
-        g.position.copy(palm);
-        g.quaternion.setFromUnitVectors(Y_AXIS, toElbow);
-        aimGauntlet(g, Y_AXIS);
+        joints.palms[i]!.copy(hand).addScaledVector(toElbow, -PALM_REACH);
+        joints.hands[i] = null;
       }
-      const wrist = palm.addScaledVector(toElbow, GAUNTLET.sleeve);
-      const cuffStart = wrist.clone().addScaledVector(toElbow, GAUNTLET.band);
-      stretch(limb.forearm, elbow, cuffStart);
-      stretch(limb.cuff, cuffStart, wrist);
-    });
+    }
+    this.body.pose(joints);
     if (boardSeated) this.hangBoard(leadRig, stance.sit?.amount ?? 1);
   }
 
@@ -1122,8 +919,12 @@ export class SkierModel {
     const gaze = Math.max(-1.3, Math.min(1.3, -wrapAngle(chestYaw) * BOARD_GAZE));
     this.head.rotation.set(drone ? -0.5 : -0.12, drone ? 0 : gaze, 0, 'YXZ');
     const hips = align.clone().multiply(qa(Y_AXIS, hipYaw));
+    const joints = this.joints;
+    joints.pelvis.copy(pelvis);
+    joints.pelvisQ.copy(hips);
+    joints.chestQ.copy(this.chest.quaternion);
 
-    this.limbs.forEach((limb, i) => {
+    for (let i = 0; i < 2; i++) {
       const side = i === 0 ? -1 : 1;
       const rig = i === 0 ? this.skis.left : this.skis.right;
       const ankle = ankles[i]!;
@@ -1132,9 +933,9 @@ export class SkierModel {
       const hint = new Vector3(0, 0, -1).applyQuaternion(rig.group.quaternion);
       hint.y += 0.15;
       const knee = solveJoint(hip, ankle, THIGH, SHIN, hint);
-      stretch(limb.thigh, hip, knee);
-      stretch(limb.shin, knee, ankle);
-      limb.knee.position.copy(knee);
+      joints.hips[i]!.copy(hip);
+      joints.knees[i]!.copy(knee);
+      joints.ankles[i]!.copy(ankle);
       this.boardKnees[i] = knee;
       this.boardHips[i] = hip;
 
@@ -1178,21 +979,16 @@ export class SkierModel {
       if (!drone) hand.y = Math.max(hand.y, centre.y + 0.14); // never into the board or snow
       const elbowHint = new Vector3(side * 0.3, -0.7, 0.6).applyQuaternion(this.chest.quaternion);
       const elbow = solveJoint(shoulder, hand, UPPER_ARM, FOREARM, elbowHint);
-      stretch(limb.upperArm, shoulder, elbow);
-      const wrist = elbow.clone().lerp(hand, 0.85);
-      stretch(limb.forearm, elbow, wrist);
-      stretch(limb.cuff, wrist, hand);
-      limb.elbow.position.copy(elbow);
-
-      // The glove on the hand, its cuff running back up the forearm.
-      const g = this.boardGloves[i]!;
-      g.visible = this.upperArmsVisible;
+      joints.shoulders[i]!.copy(shoulder);
+      joints.elbows[i]!.copy(elbow);
+      // The glove on the bare hand, straight on from the forearm.
       const armAxis = hand.clone().sub(elbow).normalize();
-      g.position.copy(hand).addScaledVector(armAxis, 0.03);
-      g.quaternion.setFromUnitVectors(Y_AXIS, armAxis.negate());
+      joints.palms[i]!.copy(hand).addScaledVector(armAxis, PALM_REACH);
+      joints.hands[i] = null;
       this.clearance.hands[i] = hand.y;
       this.clearance.tips[i] = 1;
-    });
+    }
+    this.body.pose(joints);
   }
 
   /** The boarder's knees and hips (left, right) after the last `apply` on a board. */
@@ -1284,6 +1080,107 @@ function bootPiece(profile: [number, number][], width: number, round: number): B
   return smooth;
 }
 
+/** The ski (its own vertex colours) and its binding: plate, toe and heel pieces, brake. */
+function skiAndBindings(ski: BufferGeometry): BufferGeometry {
+  const top = UNDERFOOT;
+  const binding = { colour: 0x2b2d31, roughness: 0.45, metalness: 0.3 };
+  return mergeParts([
+    { geometry: ski, colour: null, roughness: 0.3 },
+    { geometry: new BoxGeometry(0.072, 0.014, 0.42), at: place(0, top + 0.007, 0), ...binding },
+    { geometry: new BoxGeometry(0.068, 0.045, 0.085), at: place(0, top + 0.035, -0.2), ...binding },
+    { geometry: new BoxGeometry(0.07, 0.06, 0.11), at: place(0, top + 0.042, 0.19), ...binding },
+    {
+      geometry: new BoxGeometry(0.115, 0.008, 0.012),
+      at: place(0, top + 0.02, 0.13),
+      colour: 0xb8bcc2,
+      roughness: 0.35,
+      metalness: 0.8,
+    },
+  ]);
+}
+const DEFAULT_SKI = () => shared('ski', () => skiAndBindings(createSkiGeometry()));
+
+const BUCKLE = { colour: 0xced4da, roughness: 0.3, metalness: 0.8 };
+const buckleGeometry = () => shared('buckle', () => new BoxGeometry(0.03, 0.012, 0.04));
+/** The buckles on the outside of a boot, on the shell (instep) or the cuff. */
+const buckles = (side: -1 | 1, onCuff: boolean, origin: Vector3) =>
+  BOOT_BUCKLES.filter(([y]) => y > 0.18 === onCuff).map(([y, z, tilt]) => ({
+    geometry: buckleGeometry(),
+    at: place(side * 0.058 - origin.x, BOOT_SOLE + y - origin.y, z - origin.z, tilt),
+    ...BUCKLE,
+  }));
+
+/** A boot's sole, shell and instep buckles (ski frame). */
+function bootShellGeometry(side: -1 | 1): BufferGeometry {
+  return shared(`boot-${side}`, () =>
+    mergeParts([
+      {
+        geometry: bootPiece(BOOT_SOLE_PROFILE, 0.1, 0.004),
+        at: place(0, BOOT_SOLE, 0),
+        colour: 0x2b2d31,
+        roughness: 0.45,
+        metalness: 0.3,
+      },
+      {
+        geometry: bootPiece(BOOT_SHELL_PROFILE, 0.104, 0.012),
+        at: place(0, BOOT_SOLE, 0),
+        colour: 0x30353b,
+        roughness: 0.35,
+        metalness: 0.1,
+      },
+      ...buckles(side, false, ORIGIN),
+    ]),
+  );
+}
+
+/** A boot's cuff, power strap and cuff buckles (the cuff's frame, about the ankle rivets). */
+function bootCuffGeometry(side: -1 | 1): BufferGeometry {
+  const o = CUFF_PIVOT;
+  return shared(`cuff-${side}`, () =>
+    mergeParts([
+      {
+        geometry: bootPiece(BOOT_CUFF_PROFILE, 0.112, 0.012),
+        at: place(-o.x, BOOT_SOLE - o.y, -o.z),
+        colour: 0xe8590c,
+        roughness: 0.45,
+      },
+      {
+        geometry: bootPiece(BOOT_STRAP_PROFILE, 0.118, 0.004),
+        at: place(-o.x, BOOT_SOLE - o.y, -o.z),
+        colour: 0x2b2d31,
+        roughness: 0.45,
+        metalness: 0.3,
+      },
+      ...buckles(side, true, o),
+    ]),
+  );
+}
+
+/** A pole, its pivot at the grip: shaft, moulded grip, basket and wrist strap. */
+function poleGeometry(): BufferGeometry {
+  const grip = { colour: 0x212529, roughness: 0.8 };
+  // The wrist strap: a loop from the top of the grip, round the back of the glove.
+  const strap = new Matrix4().compose(
+    new Vector3(0, 0.07, 0.03),
+    new Quaternion().setFromEuler(new Euler(0, Math.PI / 2, -Math.PI / 2)),
+    new Vector3(1, 1, 1),
+  );
+  return shared('pole', () =>
+    mergeParts([
+      {
+        geometry: new CylinderGeometry(0.009, 0.006, 1.15, 6),
+        at: place(0, -0.575, 0),
+        colour: 0xadb5bd,
+        roughness: 0.3,
+        metalness: 0.8,
+      },
+      { geometry: poleGripGeometry(), ...grip },
+      { geometry: new CylinderGeometry(0.045, 0.045, 0.006, 12), at: place(0, -1.05, 0), ...grip },
+      { geometry: new TorusGeometry(0.04, 0.006, 4, 16, Math.PI), at: strap, ...grip },
+    ]),
+  );
+}
+
 /** Moulded pole grip: a finger-shaped barrel flaring to a rounded cap at the top. */
 function poleGripGeometry(): BufferGeometry {
   const profile = [
@@ -1300,62 +1197,6 @@ function poleGripGeometry(): BufferGeometry {
     [0, 0.098],
   ].map(([r, y]) => new Vector2(r, y));
   return new LatheGeometry(profile, 14);
-}
-
-/** Shared geometry for a glove mitt (one set for every hand). */
-interface GloveGeometry {
-  palm: BufferGeometry;
-  knuckle: BufferGeometry;
-  thumb: BufferGeometry;
-  cuff: BufferGeometry;
-}
-
-/**
- * A chunky low-poly snowboard mitt: a flared cuff, a rounded palm, knuckle ridges and a thumb.
- * Local frame: the palm is centred at the origin, +Y runs up the wrist to the cuff and −Y to the
- * fingertips, with the back of the hand (knuckles) facing −Z. Geometry and material are shared,
- * so a mitt is a handful of cheap meshes in one group. Used both on the pole grips (skiers) and
- * on the boarder's bare hands. Any meshes are pushed into `into` (the pole fists hide to fly).
- */
-function makeGlove(geo: GloveGeometry, glove: MeshStandardNodeMaterial, into?: Mesh[]): Group {
-  const group = new Group();
-  const add = (geometry: BufferGeometry, x: number, y: number, z: number, rx = 0) => {
-    const m = new Mesh(geometry, glove);
-    m.position.set(x, y, z);
-    m.rotation.x = rx;
-    m.castShadow = true;
-    group.add(m);
-    into?.push(m);
-    return m;
-  };
-  add(geo.palm, 0, 0, 0).scale.set(0.036, 0.052, 0.04); // palm and fused fingers
-  for (let k = 0; k < 4; k++) add(geo.knuckle, 0, 0.03 - k * 0.02, -0.028); // knuckle ridges
-  add(geo.thumb, 0, 0.048, -0.006, -1.1); // thumb over the top
-  add(geo.cuff, 0, 0.04, 0.056, 0.95); // flared cuff to the wrist
-  return group;
-}
-
-/**
- * The pants' lower leg, as (fraction from the knee to the hem, radius m): lathed once at unit
- * length and stretched from the knee to the hem each frame. It narrows down the shin, then
- * bells out over the top of the boot cuff (whose top is ~17 × 11 cm), open at the hem.
- */
-const SHIN_PROFILE: [number, number][] = [
-  [0, 0.074],
-  [0.45, 0.07],
-  [0.72, 0.075],
-  [0.88, 0.088],
-  [1, 0.099],
-];
-/** The pants' hem: this far up the shin from the ankle (m), over the top of the boot cuff. */
-const HEM = 0.115;
-
-/** A limb of unit length along +y (centred), from a (t, radius) profile, open ended. */
-function limbGeometry(profile: [number, number][]): BufferGeometry {
-  return new LatheGeometry(
-    profile.map(([t, r]) => new Vector2(r, t - 0.5)),
-    14,
-  );
 }
 
 /** Boot sole above the base of the ski. */
@@ -1399,12 +1240,6 @@ function pushOut(p: Vector3, a: Vector3, b: Vector3, r: number): number {
   return dist - r;
 }
 
-/** Point a glove's gauntlet (its last part) along `dir`, a unit vector in the glove's frame. */
-function aimGauntlet(glove: Group, dir: Vector3): void {
-  const gauntlet = glove.children[glove.children.length - 1]!;
-  gauntlet.position.copy(dir).multiplyScalar(GAUNTLET.centre);
-  gauntlet.quaternion.setFromUnitVectors(Y_AXIS, dir);
-}
 const THIGH = 0.43;
 const SHIN = 0.42;
 const UPPER_ARM = 0.3;
@@ -1424,23 +1259,10 @@ const ANG_KNEES = 0.7;
 /** How far the head rolls back toward level against the body's roll (share, and at most). */
 const HEAD_LEVEL = 0.8;
 const HEAD_ROLL_MAX = 0.45;
-/** Shoulder balls (m); the upper arm (0.062) runs into them. */
-const SHOULDER_BALL = 0.064;
 /** Where the fist sits on the pole grip (pole frame). */
 const FIST = new Vector3(0, 0.03, -0.006);
-/**
- * The gauntlet of a skier's glove: radius at the sleeve end and at the wrist, length (m); its
- * centre this far from the palm's centre up the forearm, and the sleeve tucked into it.
- */
-const GAUNTLET = {
-  top: 0.058,
-  bottom: 0.04,
-  length: 0.085,
-  centre: 0.07,
-  sleeve: 0.09,
-  /** The sleeve's dark cuff band beyond the gauntlet. */
-  band: 0.04,
-};
+/** A bare hand's palm, this far on from where the arm reaches (m). */
+const PALM_REACH = 0.03;
 /** A hand on a grip pulled down on the inside of a turn, per unit of `Stance.lean` (m). */
 const GRIP_PULL = 0.35;
 /** The torso capsule's axis and the hips' centre, in the chest's frame squashed round (see `keepOut`). */
@@ -1487,13 +1309,4 @@ export function solveJoint(
   if (perp.lengthSq() < 1e-8) perp.set(0, 0, -1);
   perp.normalize();
   return from.clone().addScaledVector(along, proj).addScaledVector(perp, h);
-}
-
-/** Point a unit-height cylinder from one joint to another. */
-function stretch(mesh: Mesh, from: Vector3, to: Vector3): void {
-  const dir = to.clone().sub(from);
-  const length = dir.length();
-  mesh.position.copy(from).add(to).multiplyScalar(0.5);
-  mesh.scale.set(1, Math.max(length, 1e-3), 1);
-  mesh.quaternion.setFromUnitVectors(Y_AXIS, dir.divideScalar(length || 1));
 }

@@ -185,3 +185,18 @@ test('Quick settings follows the rules and the mode: what is off says why', asyn
   await expect(row(page, 'view')).not.toHaveClass(/disabled/);
   await expect(row(page, 'drone')).toHaveClass(/active/);
 });
+
+test('I toggles fullscreen, and Quick settings shows it', async ({ page }) => {
+  await enter(page);
+  const full = () => page.evaluate(() => document.fullscreenElement !== null);
+  expect(await full()).toBe(false);
+  await page.keyboard.press('KeyI');
+  await expect.poll(full).toBe(true);
+  await page.keyboard.press('Tab');
+  await expect(row(page, 'fullscreen').locator('.switch')).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('KeyI');
+  await expect.poll(full).toBe(false);
+  await page.keyboard.press('Tab');
+  await expect(row(page, 'fullscreen').locator('.switch')).toHaveAttribute('aria-checked', 'false');
+});

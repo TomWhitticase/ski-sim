@@ -32,17 +32,18 @@ const GONDOLA = 'at=45.2877102,6.5831979,2352&heading=133&pitch=-5'; // near the
 interface Opts {
   view?: 'chase' | 'first-person';
   mode?: string;
+  discipline?: 'ski' | 'snowboard';
 }
 
 async function enter(page: Page, query: string, opts: Opts = {}) {
   await page.addInitScript(
-    ({ view, mode }) => {
+    ({ view, mode, discipline }) => {
       Object.defineProperty(Document.prototype, 'pointerLockElement', {
         get: () => document.querySelector('#scene'),
       });
       localStorage.setItem('ski-sim.mode', mode);
       localStorage.setItem('ski-sim.view', view);
-      localStorage.setItem('ski-sim.discipline', 'ski');
+      localStorage.setItem('ski-sim.discipline', discipline);
       localStorage.setItem(
         'ski-sim.labels',
         JSON.stringify({
@@ -55,7 +56,7 @@ async function enter(page: Page, query: string, opts: Opts = {}) {
       );
       localStorage.setItem('ski-sim.time-of-day', JSON.stringify({ time: 11.5, rate: 0 }));
     },
-    { view: opts.view ?? 'chase', mode: opts.mode ?? 'ski' },
+    { view: opts.view ?? 'chase', mode: opts.mode ?? 'ski', discipline: opts.discipline ?? 'ski' },
   );
   await page.addInitScript(HELPERS);
   await page.goto(`/?resort=les-3-vallees&${query}${PLAYER}`);
@@ -89,7 +90,7 @@ const HELPERS = () => {
   };
   type Ctl = { update?: (dt: number, input: unknown) => unknown };
   const sim = () => window.__sim as unknown as Record<string, unknown>;
-  const KEYS = ['ski', 'ride', 'fly', 'glider', 'sled', 'lifts'];
+  const KEYS = ['ski', 'ride', 'fly', 'glider', 'sled', 'lifts', 'plane', 'heli', 'skydiver'];
   const originals = new Map<string, Ctl['update']>();
   /** Track-camera basis, fixed at the start of a filmstrip. */
   let basis: { rx: number; rz: number; bx: number; bz: number } | null = null;
@@ -855,6 +856,149 @@ test('remote player, as the guest sees them', async ({ context }) => {
   await guest.waitForTimeout(300);
   await guest.screenshot({ path: `${OUT}/remote__three-quarter.png` });
   await release(host, ['KeyD']);
+});
+
+// ------------------------------------------------------------------------------------------
+// Aircraft, skydiving and the snowboard (phase C, the skinned body: issue #27)
+
+const COURCHEVEL_TOP = 'at=45.39560,6.63235,2011&heading=44&pitch=-8';
+
+/** Stand on skis beside a parked aircraft at Courchevel and climb in (E). */
+async function boardAircraft(page: Page, type: 'pc6' | 'h125', side: number, back: number) {
+  await page.evaluate(
+    ({ type, side, back }) => {
+      const sim = window.__sim as unknown as {
+        fleet: {
+          spots: { type: string; name: string; east: number; north: number; heading: number }[];
+        };
+        ski: { place(p: object): void };
+        groundHeight(x: number, z: number): number;
+      };
+      const spot = sim.fleet.spots.find((s) => s.type === type && s.name.includes('Courchevel'))!;
+      const h = (spot.heading * Math.PI) / 180;
+      const f = [Math.sin(h), Math.cos(h)];
+      const l = [-Math.cos(h), Math.sin(h)];
+      const east = spot.east - f[0]! * back + l[0]! * side;
+      const north = spot.north - f[1]! * back + l[1]! * side;
+      const ground = sim.groundHeight(east, -north);
+      const heading = (Math.atan2(spot.east - east, spot.north - north) * 180) / Math.PI;
+      sim.ski.place({ east, north, altitude: ground + 1.7, heading, pitch: 2 });
+    },
+    { type, side, back },
+  );
+  await page.waitForTimeout(800);
+  await page.keyboard.press('KeyE');
+  await page.waitForTimeout(2500);
+}
+
+test('aircraft pilot (helicopter), chase and cockpit', async ({ page }) => {
+  test.setTimeout(150_000);
+  await enter(page, COURCHEVEL_TOP);
+  await boardAircraft(page, 'h125', 7, 0);
+  await asPlayed(page, 'heli-pilot');
+  await pr(page, 'pr.freeze()');
+  await pr(page, 'pr.target = "heli.pilot.root"');
+  await shoot(page, 'heli-pilot', ['three-quarter', 'side', 'front', 'hands']);
+  await pr(page, 'pr.unfreeze()');
+  await page.keyboard.press('KeyV');
+  await page.waitForTimeout(900);
+  await page.screenshot({ path: `${OUT}/heli-cockpit__game.png` });
+  await page.evaluate(() =>
+    document.dispatchEvent(new MouseEvent('mousemove', { movementY: 200 } as MouseEventInit)),
+  );
+});
+
+test('aircraft pilot (Porter), chase and cockpit', async ({ page }) => {
+  test.setTimeout(150_000);
+  await enter(page, COURCHEVEL_TOP);
+  await boardAircraft(page, 'pc6', 9, 1);
+  await asPlayed(page, 'plane-pilot');
+  await page.keyboard.press('KeyV');
+  await page.waitForTimeout(900);
+  await page.screenshot({ path: `${OUT}/plane-cockpit__game.png` });
+});
+
+test('skydive: freefall and canopy', async ({ page }) => {
+  test.setTimeout(200_000);
+  await enter(page, COURCHEVEL_TOP);
+  await boardAircraft(page, 'pc6', 6, 0);
+  await page.evaluate(() => {
+    type V = { x: number; y: number; z: number };
+    const c = (
+      window.__sim as unknown as {
+        plane: {
+          position: V;
+          yaw: number;
+          mount(at: V, v: V, yaw: number, running: boolean): void;
+        };
+      }
+    ).plane;
+    const p = c.position;
+    const Vec = p.constructor as new (x: number, y: number, z: number) => V;
+    c.mount(
+      new Vec(p.x, 3500, p.z),
+      new Vec(-Math.sin(c.yaw) * 45, 0, -Math.cos(c.yaw) * 45),
+      c.yaw,
+      true,
+    );
+  });
+  await page.waitForTimeout(800);
+  await page.keyboard.press('KeyU');
+  await page.waitForTimeout(6000);
+  await asPlayed(page, 'freefall');
+  await pr(page, 'pr.freeze()');
+  await pr(page, 'pr.target = "skydiver.pilot.root"');
+  await shoot(page, 'freefall', ['three-quarter', 'side', 'front', 'above', 'hands']);
+  await pr(page, 'pr.unfreeze()');
+  await page.keyboard.press('Space');
+  await page.waitForTimeout(5000);
+  await asPlayed(page, 'canopy');
+  await pr(page, 'pr.freeze()');
+  await shoot(page, 'canopy', ['three-quarter', 'side', 'front', 'hands']);
+});
+
+for (const [name, key] of [
+  ['board-carve-a', 'KeyA'],
+  ['board-carve-d', 'KeyD'],
+] as const) {
+  test(`snowboard: ${name}`, async ({ page }) => {
+    await enter(page, PISTE, { discipline: 'snowboard' });
+    await launch(page, PISTE_HEADING, 14);
+    await hold(page, [key], 650);
+    await asPlayed(page, name);
+    await pr(page, 'pr.freeze()');
+    await shoot(page, name, ['behind', 'front', 'three-quarter', 'side', 'hands', 'knees']);
+    await release(page, [key]);
+  });
+}
+
+test('snowboard: standing and pushing', async ({ page }) => {
+  await enter(page, FLAT, { discipline: 'snowboard' });
+  await page.waitForTimeout(800);
+  await pr(page, 'pr.freeze()');
+  await shoot(page, 'board-stand', ['three-quarter', 'front', 'side', 'hands', 'knees']);
+  await pr(page, 'pr.unfreeze()');
+  await hold(page, ['KeyW'], 1300);
+  await pr(page, 'pr.freeze()');
+  await shoot(page, 'board-push', ['three-quarter', 'front', 'side', 'knees']);
+  await release(page, ['KeyW']);
+});
+
+test('snowboard: on a chairlift', async ({ page }) => {
+  test.setTimeout(150_000);
+  await enter(page, CHAIR, { discipline: 'snowboard' });
+  await page.keyboard.press('KeyE');
+  await page.waitForFunction(
+    () => (window.__sim as unknown as { ride: { phase: string } }).ride.phase === 'riding',
+    null,
+    { timeout: 40_000 },
+  );
+  await hold(page, ['KeyW'], 2500);
+  await release(page, ['KeyW']);
+  await page.waitForTimeout(500);
+  await asPlayed(page, 'board-chair');
+  await pr(page, 'pr.freeze()');
+  await shoot(page, 'board-chair', ['three-quarter', 'side', 'front', 'knees']);
 });
 
 // ------------------------------------------------------------------------------------------

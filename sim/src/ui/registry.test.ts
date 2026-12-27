@@ -102,6 +102,7 @@ describe('the registry', () => {
     expect(at('KeyH')).toBe('hud');
     expect(at('KeyV')).toBe('view');
     expect(at('KeyK')).toBe('sound');
+    expect(at('KeyI')).toBe('fullscreen');
     expect(at('KeyY')).toBe('discipline');
     expect(at('KeyM')).toBe('map');
     expect(at('KeyM', true)).toBe('drop-marker');
