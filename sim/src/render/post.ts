@@ -21,6 +21,7 @@ import {
   type Node,
   RenderPipeline,
   type Scene,
+  type TextureNode,
   type WebGPURenderer,
 } from 'three/webgpu';
 
@@ -96,6 +97,12 @@ export class PostFx {
       // The types want a node; null is documented (and used) as "reconstruct from depth".
       const fromDepth = null as unknown as Node;
       const gtao = ao(depth, fromDepth, this.camera);
+      // GTAO and its denoise skip a pixel whose depth reads 1 (they assume depth 1 is the far
+      // plane; reversed-Z puts the sky at 0), so the sky and all the ground beyond AO's reach
+      // (where `reach` below is 0) ran the full 16 samples for nothing. They read this view
+      // of the depth instead: 1 there, the real depth elsewhere.
+      const reachDepth = withinReach(depth);
+      gtao.depthNode = reachDepth;
       gtao.resolutionScale = AO.resolution;
       gtao.radius.value = AO.radius;
       gtao.distanceExponent.value = 1;
@@ -104,6 +111,7 @@ export class PostFx {
       gtao.samples.value = AO.samples;
       // Raw GTAO is a per-pixel noise pattern meant to be denoised (edge-aware).
       const smoothed = denoise(gtao.getTextureNode(), depth, fromDepth, this.camera);
+      smoothed.depthNode = reachDepth;
       this.disposables.push(gtao, smoothed);
       // Reversed depth: the sky is 0, and the view distance is near / depth.
       const dist = float(CAMERA.near).div(depth.r.max(1e-9));
@@ -155,6 +163,22 @@ export class PostFx {
     pipeline.outputColorTransform = false;
     return pipeline;
   }
+}
+
+/**
+ * A view of the scene's depth texture for GTAO and its denoise: 1 (which they skip) for the
+ * sky and anything further than `AO.far[1]`, else the depth itself. They only `sample()` it
+ * (and read its texture for normals, which is the real one).
+ */
+function withinReach(depth: TextureNode): TextureNode {
+  // Reversed depth: the view distance is near / depth.
+  const cut = CAMERA.near / AO.far[1];
+  const view = Object.create(depth) as TextureNode;
+  view.sample = (uvNode) => {
+    const d = depth.sample(uvNode).r;
+    return vec4(d.lessThan(cut).select(float(1), d)) as unknown as TextureNode;
+  };
+  return view;
 }
 
 /** The grade (`GRADE`), in linear light before tone mapping. */
