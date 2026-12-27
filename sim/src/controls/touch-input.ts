@@ -126,15 +126,15 @@ export type TouchMode =
 /**
  * The keys the stick holds down in each mode, on top of its analog axes (`Input.stickX/Y`,
  * which steer, fly and drive directly). Skiing: push forward to skate and pole, pull back
- * to snowplough. Paragliding: forward is the speed bar, back the brakes. Snowmobile: back
- * brakes (held at a standstill it reverses, as S does). Fly mode, the plane and the
- * helicopter are all analog (the stick is the control stick or cyclic).
+ * to snowplough. Snowmobile: back
+ * brakes (held at a standstill it reverses, as S does). Fly mode, the plane, the helicopter
+ * and a wing are all analog (a wing: back both brakes, forward the bar, sideways one brake
+ * with some weight shift; `readWingInput`).
  */
 export function stickKeys(mode: TouchMode, y: number): string[] {
   const forward = y > 0.5;
   const back = y < -0.5;
   if (mode === 'ski') return forward ? ['KeyW'] : back ? ['ShiftLeft'] : [];
-  if (mode === 'glide') return forward ? ['KeyW'] : back ? ['KeyS'] : [];
   if (mode === 'sled') return back ? ['KeyS'] : [];
   return [];
 }

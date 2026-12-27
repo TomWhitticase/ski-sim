@@ -99,8 +99,11 @@ def _resample(line: LineString) -> tuple[np.ndarray, np.ndarray]:
     return pts, dist
 
 
-def profile(line: LineString, width: float, difficulty: int, ground, areas) -> dict | None:
-    """The graded run along `line` (oriented downhill), sampled every STEP metres."""
+def profile(
+    line: LineString, width: float, difficulty: int, ground, areas, corridor=None
+) -> dict | None:
+    """The graded run along `line` (oriented downhill), sampled every STEP metres. With a
+    `corridor` (the run's fitted shape, `piste_fit`), each side is as wide as it is there."""
     pts, dist = _resample(line)
     if len(pts) < 4:
         return None
@@ -112,30 +115,41 @@ def profile(line: LineString, width: float, difficulty: int, ground, areas) -> d
 
     # Where the run is mapped as an area, its true width there; wide areas are open
     # slopes, not roads, and are left alone.
-    full = np.full(len(pts), width / 2)
+    # Left (+normal) and right half-widths: the default, or the fitted corridor's sides.
+    left = np.full(len(pts), width / 2)
+    right = left.copy()
+    if corridor is not None:
+        left, right = _side_reach(pts, normal, corridor, width / 2)
     open_slope = np.zeros(len(pts), dtype=bool)
     if areas is not None:
         mapped = _area_half_width(pts, normal, areas)
         inside = ~np.isnan(mapped)
         open_slope = inside & (2 * np.nan_to_num(mapped) > OPEN_SLOPE)
-        full = np.where(inside, np.clip(np.nan_to_num(mapped), MIN_HALF_WIDTH, None), full)
-    full = _smooth(full, SMOOTH)
+        wide = np.clip(np.nan_to_num(mapped), MIN_HALF_WIDTH, None)
+        left, right = np.where(inside, wide, left), np.where(inside, wide, right)
+    left, right = _smooth(left, SMOOTH), _smooth(right, SMOOTH)
 
     unit = np.linspace(-1, 1, CROSS_SAMPLES)
-    offsets = full[:, None] * unit
+    offsets = np.where(unit >= 0, unit * left[:, None], unit * right[:, None])
     e = pts[:, 0:1] + normal[:, 0:1] * offsets
     n = pts[:, 1:2] + normal[:, 1:2] * offsets
     h = ground(e.ravel(), n.ravel()).reshape(e.shape)
-    centre = h.mean(axis=1)
-    cross = _smooth(((h - centre[:, None]) * offsets).sum(axis=1) / (offsets**2).sum(axis=1), 5)
+    # Least-squares plane across the corridor; its height on the line is the centre.
+    mean_off = offsets.mean(axis=1, keepdims=True)
+    rel = offsets - mean_off
+    raw_cross = ((h - h.mean(axis=1, keepdims=True)) * rel).sum(axis=1) / (rel**2).sum(axis=1)
+    centre = h.mean(axis=1) - raw_cross * mean_off[:, 0]
+    cross = _smooth(raw_cross, 5)
 
     tan_max = math.tan(math.radians(MAX_CROSS[difficulty]))
     excess = np.maximum(np.abs(cross) - tan_max, 0.0)
     g = np.sign(cross) * np.minimum(np.abs(cross), tan_max)
     with np.errstate(divide="ignore"):
-        half = np.where(excess > 1e-6, MAX_BENCH / np.maximum(excess, 1e-6), full)
-    half = _smooth(np.clip(half, MIN_HALF_WIDTH, full), SMOOTH)
-    z = _smooth(centre + BUILD_UP * np.minimum(excess * half, MAX_BENCH), 3)
+        bench = MAX_BENCH / np.maximum(excess, 1e-6)
+    half_l = _smooth(np.clip(np.where(excess > 1e-6, bench, left), MIN_HALF_WIDTH, left), SMOOTH)
+    half_r = _smooth(np.clip(np.where(excess > 1e-6, bench, right), MIN_HALF_WIDTH, right), SMOOTH)
+    half = np.maximum(half_l, half_r)
+    z = _smooth(centre + BUILD_UP * np.minimum(excess * (half_l + half_r) / 2, MAX_BENCH), 3)
 
     # Along: never uphill, gliding grade where the ground allows.
     chosen = None
@@ -169,9 +183,26 @@ def profile(line: LineString, width: float, difficulty: int, ground, areas) -> d
         "z": z,
         "g": g,
         "half": half,
+        "half_l": half_l,
+        "half_r": half_r,
         "w": w,
         "ground": centre,
     }
+
+
+def _side_reach(pts: np.ndarray, normal: np.ndarray, corridor, full: float):
+    """How far the corridor reaches left and right of each station, up to `full` (the
+    default where the station is outside it)."""
+    reach = np.arange(0, full + AREA_STEP / 2, AREA_STEP)
+    out = []
+    for sign in (1, -1):
+        e = pts[:, 0:1] + sign * normal[:, 0:1] * reach
+        n = pts[:, 1:2] + sign * normal[:, 1:2] * reach
+        inside = contains_xy(corridor, e.ravel(), n.ravel()).reshape(e.shape)
+        first_out = np.where(inside.all(axis=1), len(reach), np.argmin(inside, axis=1))
+        side = np.where(first_out >= len(reach), full, reach[np.maximum(first_out - 1, 0)])
+        out.append(np.where(inside[:, 0], np.maximum(side, MIN_HALF_WIDTH), full))
+    return out[0], out[1]
 
 
 def _area_half_width(pts: np.ndarray, normal: np.ndarray, areas) -> np.ndarray:
@@ -230,7 +261,11 @@ def stamp(heights: np.ndarray, grid: Grid, p: dict) -> None:
     off = np.hypot(side, np.maximum(np.abs(along) - STEP / 2, 0))
     z = np.interp(d, p["dist"], p["z"])
     g = np.interp(d, p["dist"], p["g"])
-    half = np.interp(d, p["dist"], p["half"])
+    half = np.where(
+        side >= 0,
+        np.interp(d, p["dist"], p.get("half_l", p["half"])),
+        np.interp(d, p["dist"], p.get("half_r", p["half"])),
+    )
     w = np.interp(d, p["dist"], p["w"])
 
     h = heights[rows + r0, cols + c0].astype(float)
@@ -249,9 +284,10 @@ def stamp(heights: np.ndarray, grid: Grid, p: dict) -> None:
     heights[rows + r0, cols + c0] = (h + w * (graded - h)).astype(heights.dtype)
 
 
-def _runs(pistes: list[dict], ground) -> list[tuple[LineString, int, float]]:
+def _runs(pistes: list[dict], ground) -> list[tuple[LineString, int, float, int]]:
     """Each piste's centrelines merged where they join, oriented downhill, with the
-    difficulty used for its cross-slope limit (easy where none is tagged) and its width."""
+    difficulty used for its cross-slope limit (easy where none is tagged), its width and
+    its index."""
     from .pistes import DIFFICULTY_CODES, FREERIDE, width_of
 
     out = []
@@ -271,7 +307,7 @@ def _runs(pistes: list[dict], ground) -> list[tuple[LineString, int, float]]:
                 ha, hb = ground(np.array([a[0], b[0]]), np.array([a[1], b[1]]))
                 if hb > ha:
                     line = LineString(line.coords[::-1])
-                out.append((line, difficulty, width_of(piste)))
+                out.append((line, difficulty, width_of(piste), piste.get("index", 0)))
     return out
 
 
@@ -327,8 +363,9 @@ def climb(z: np.ndarray) -> float:
     return total
 
 
-def grade(pistes: list[dict], heights: np.ndarray, grid: Grid) -> dict:
-    """Grade every centreline run into `heights` in place. Returns stats."""
+def grade(pistes: list[dict], heights: np.ndarray, grid: Grid, corridors=None) -> dict:
+    """Grade every centreline run into `heights` in place. Returns stats. `corridors`
+    (piste index -> its fitted shape, `piste_fit`) sets each side's width."""
 
     def ground(e, n):
         return sample_bilinear(heights, grid, e, n)
@@ -338,8 +375,9 @@ def grade(pistes: list[dict], heights: np.ndarray, grid: Grid) -> dict:
     runs = sorted(_runs(pistes, ground), key=lambda r: r[0].length)  # long runs win
     stats = {"runs": 0, "km": 0.0, "climbBefore": 0.0, "climbAfter": 0.0, "maxFill": 0.0}
     graded = []
-    for line, difficulty, width in runs:
-        p = profile(line, width, difficulty, ground, areas)
+    for line, difficulty, width, index in runs:
+        corridor = (corridors or {}).get(index)
+        p = profile(line, width, difficulty, ground, areas, corridor)
         if p is None:
             continue
         graded.append((p["pts"], ground(p["pts"][:, 0], p["pts"][:, 1])))

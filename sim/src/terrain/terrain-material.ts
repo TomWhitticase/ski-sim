@@ -65,10 +65,16 @@ let snowDetailTexture: Texture | null = null;
  * Fragments inside `hole` are discarded so a finer terrain layer can show through.
  */
 export interface PisteShading {
-  /** Same grid as the heightmap: RGB = premultiplied piste colour, A = coverage. */
+  /** RGB = premultiplied piste colour, A = coverage, on `grid`. */
   overlay: Texture;
   /** Same grid: how much of that coverage is unprepared snow (R); groomed is the rest. */
   ungroomed?: Texture;
+  /**
+   * The overlay's own grid: grid-registered on the heightmap's extent (west, north) with
+   * its own cell size, coarser than the terrain's on big areas (Les 3 Vallées: 6 m over
+   * 5 m terrain). Omit when it's the heightmap's grid.
+   */
+  grid?: OverlayGrid;
   /** 0..1: how strongly to draw the overlay (also the key-3 on/off master). */
   tint: UniformNode<'float', number>;
   /**
@@ -96,6 +102,14 @@ const PISTE_EDGE = { linePx: 2.2, lineMetres: 2.5, glowPx: 7, glowMetres: 6 };
 
 /** Emissive strength of a fully lit pool on the snow under the floodlights. */
 const FLOODLIT_GLOW = 0.35;
+
+/** A texture grid-registered on the heightmap's west/north corner: texel centres at
+ *  west + col · cellSize, north − row · cellSize. */
+export interface OverlayGrid {
+  cellSize: number;
+  width: number;
+  height: number;
+}
 
 /** Roads on the piste overlay's grid (RGB coverage: R cleared asphalt, G snow road). */
 export interface RoadShading {
@@ -150,15 +164,24 @@ export function createTerrainMaterial(
     positionWorld.z.add(north).div(hm.cellSize).add(0.5).div(hm.height),
   );
   const normal = texture(normalTexture, uv).xyz.mul(2).sub(1).normalize();
-  const piste = pistes ? texture(pistes.overlay, uv) : null;
+  // The piste overlay (and the roads raster on its grid) may be coarser than the terrain:
+  // sampling it with the terrain's UVs stretched it, up to 3.5 m off at one edge.
+  const og = pistes?.grid ?? { cellSize: hm.cellSize, width: hm.width, height: hm.height };
+  const ovUv = pistes?.grid
+    ? vec2(
+        positionWorld.x.sub(west).div(og.cellSize).add(0.5).div(og.width),
+        positionWorld.z.add(north).div(og.cellSize).add(0.5).div(og.height),
+      )
+    : uv;
+  const piste = pistes ? texture(pistes.overlay, ovUv) : null;
   /** Coloured-run coverage, and the groomed part of it (0 off-piste and on itineraries). */
   const coverage = piste ? piste.a : float(0);
   const groomed = pistes?.ungroomed
-    ? coverage.sub(texture(pistes.ungroomed, uv).r).max(0)
+    ? coverage.sub(texture(pistes.ungroomed, ovUv).r).max(0)
     : coverage;
   // Roads under the snow are packed (smoother, a shade darker) unless a run is on top;
   // cleared ones are drawn as meshes nearby and shaded here beyond them.
-  const roadCover = roads ? texture(roads.texture, uv) : null;
+  const roadCover = roads ? texture(roads.texture, ovUv) : null;
   const pisteFree = groomed.oneMinus();
   const snowRoad = roadCover ? roadCover.g.mul(pisteFree) : float(0);
   const farRoad =
@@ -372,11 +395,11 @@ export function createTerrainMaterial(
     // and with a differently-coloured, also-covered run on the other side (`hasOther`). The
     // diff-weighted mean of those differing neighbours gives the colour on the far side.
     const colGrad = fwidth(col).dot(vec3(1, 1, 1));
-    const tx = 1 / hm.width;
-    const ty = 1 / hm.height;
+    const tx = 1 / og.width;
+    const ty = 1 / og.height;
     const o = 1.5; // texels out: ~6 m on the 4 m overlay grid
     const sampleCol = (du: number, dv: number) => {
-      const t = texture(ov.overlay, uv.add(vec2(du, dv)));
+      const t = texture(ov.overlay, ovUv.add(vec2(du, dv)));
       return { cov: t.a, col: t.rgb.div(t.a.max(float(0.001))).clamp(0, 1) };
     };
     const neigh = [

@@ -29,7 +29,7 @@ export const SLOT = {
   rotation: 6, // model root quaternion x, y, z, w
   up: 10, // body balance line in the model's frame
   stance: 13, // STANCE_SLOTS values (see stanceToSlots)
-  extra: 37, // glider bank / sled steer / prop or rotor revs / canopy inflation, sled suspension / flaps or power / canopy bank
+  extra: 37, // under a wing: deployment (0–2) and the wing's bank on the lines; sled steer and suspension; prop or rotor revs and flaps or power
   spirit: 39, // out of body (Flag.Spirit): where you're flying, x, y, z from the body (m), and yaw; skydiving: the heading in its last slot
   // On a lift (Flag.OnCarrier): lift line, carrier and seat indices, then the feet in the
   // carrier's grip frame (m). `rotation` is then relative to the grip too, so receivers
@@ -37,6 +37,8 @@ export const SLOT = {
   // Flying a plane or helicopter, its first slot is the type (`AIRCRAFT_TYPES` index).
   // A passenger: the aircraft's owner (player number), its type and the seat, and the
   // position and rotation are the aircraft's (receivers seat them in their own copy).
+  // Under a wing (glide, canopy): weight shift (index, 10 = centred, ±10 full), stalled,
+  // unused, then the left and right brakes and the bar; `rotation` is the lines' (world).
   carrier: 43,
   // The skier's secondary motion (`ski-motion.ts`): pole-plant phase left and right, and the
   // chest's counter-rotation (rad).

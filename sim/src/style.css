@@ -453,6 +453,29 @@ body.hud-off #crosshair {
   display: none;
 }
 
+/* Under a wing: the vario lit by climb, and the wind's arrow (up is the way you face). */
+#flight .vario[data-climb='up'] b {
+  color: #7ee08a;
+}
+
+#flight .vario[data-climb='down'] b {
+  color: #ffb4a8;
+}
+
+#flight .wind-arrow {
+  display: inline-block;
+  width: 0.7em;
+  height: 0.8em;
+  margin-right: 6px;
+  background: currentColor;
+  clip-path: polygon(50% 0, 100% 55%, 64% 55%, 64% 100%, 36% 100%, 36% 55%, 0 55%);
+  vertical-align: -0.05em;
+}
+
+#flight .wind-arrow[hidden] {
+  display: none;
+}
+
 /* The glide path's four lights (PAPI): white high, red low, two of each on the path. */
 #flight .papi {
   display: flex;

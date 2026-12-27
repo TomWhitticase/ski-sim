@@ -12,10 +12,13 @@ import { type AircraftParts, animateAircraft, createAircraft } from '../controls
 import { AIRCRAFT_TYPES, type AircraftType, H125, PC6 } from '../controls/aircraft-types';
 import { Drone } from '../controls/drone-model';
 import type { FxSource } from '../fx/aircraft-fx';
-import { createGliderRig, type GliderRig, poseGlider } from '../controls/glider-controls';
+import { createGliderRig, type GliderRig } from '../controls/glider-controls';
 import { DEFAULT_OUTFIT, type Outfit, outfitsEqual } from '../controls/outfit';
 import { SkierModel } from '../controls/ski-model';
-import { createSkydiveRig, poseSkydiver, type SkydiveRig } from '../controls/skydive-controls';
+import { createSkydiveRig, type SkydiveRig } from '../controls/skydive-controls';
+import type { Stance } from '../controls/ski-stance';
+import { emptyPose } from '../controls/wing-controls';
+import { poseWing, type WingRig } from '../controls/wing-model';
 import { initialStance } from '../controls/ski-stance';
 import { createSnowmobile, type SnowmobileParts } from '../controls/snowmobile-model';
 import { createState, Flag, SLOT, slotsToStance } from './codec';
@@ -64,6 +67,7 @@ class RemoteAvatar {
   private readonly stance = initialStance();
   private skier?: SkierModel;
   private glider?: GliderRig;
+  private readonly wing = emptyPose();
   private sled?: { parts: SnowmobileParts; rider: SkierModel };
   private drone?: Drone;
   private aircraft?: { parts: AircraftParts; pilot: SkierModel; type: AircraftType };
@@ -119,7 +123,7 @@ class RemoteAvatar {
       this.glider?.pilot,
       this.sled?.rider,
       this.aircraft?.pilot,
-      this.skydiver?.skier,
+      this.skydiver?.pilot,
     ].filter((m): m is SkierModel => !!m);
   }
 
@@ -221,8 +225,7 @@ class RemoteAvatar {
       skier.setFlyingDrone(spirit);
       skier.apply(this.stance, this.up);
     } else if (glider) {
-      const heading = this.euler.setFromQuaternion(this.rotation, 'YXZ').y;
-      poseGlider(glider, this.position, heading, pose[SLOT.extra]!);
+      this.poseWing(glider, this.stance);
       glider.pilot.setFlyingDrone(spirit);
       glider.pilot.apply(this.stance, this.up);
       tagHeight = GLIDER_TAG_HEIGHT;
@@ -237,18 +240,19 @@ class RemoteAvatar {
       rider.setFlyingDrone(spirit);
       rider.apply(this.stance, this.up);
     } else if (diving) {
-      // Their body's orientation as sent; the canopy along their heading.
-      poseSkydiver(
-        diving,
-        this.position,
-        pose[SLOT.spirit + 3]!,
-        0,
-        pose[SLOT.extra]!,
-        pose[SLOT.extra + 1]!,
-      );
-      diving.pivot.quaternion.copy(this.rotation);
-      diving.skier.apply(this.stance, this.up);
-      tagHeight = pose[SLOT.extra]! > 0.5 ? 6.5 : TAG_HEIGHT;
+      diving.pilot.apply(this.stance, this.up);
+      if (mode === 'canopy') this.poseWing(diving, this.stance);
+      else {
+        // Freefall: their body's orientation as sent, the canopy still packed.
+        const wp = this.wing;
+        Object.assign(wp, emptyPose(), { position: wp.position });
+        wp.position.copy(this.position);
+        wp.deploy = 0;
+        poseWing(diving, wp, this.stance);
+        diving.root.rotation.set(0, 0, 0);
+        diving.pivot.quaternion.copy(this.rotation);
+      }
+      tagHeight = mode === 'canopy' ? 6.5 : TAG_HEIGHT;
     } else if (aircraft) {
       const { parts, pilot } = aircraft;
       parts.root.position.copy(this.position);
@@ -262,6 +266,30 @@ class RemoteAvatar {
     }
     this.head.copy(this.position);
     this.head.y += tagHeight;
+  }
+
+  /**
+   * Under a wing: the lines as sent (`rotation`, world), the wing's bank on them, its
+   * brakes, bar and weight shift, how deployed it is.
+   */
+  private poseWing(rig: WingRig, stance: Stance): void {
+    const pose = this.state.pose;
+    const wp = this.wing;
+    wp.position.copy(this.position);
+    wp.heading = 0;
+    wp.linePitch = 0;
+    wp.lineRoll = 0;
+    wp.bank = pose[SLOT.extra + 1]!;
+    wp.deploy = pose[SLOT.extra]!;
+    wp.weightShift = (pose[SLOT.carrier]! - 10) / 10;
+    wp.stall = pose[SLOT.carrier + 1]! > 0 ? 1 : 0;
+    wp.left = pose[SLOT.carrier + 3]!;
+    wp.right = pose[SLOT.carrier + 4]!;
+    wp.bar = pose[SLOT.carrier + 5]!;
+    poseWing(rig, wp, stance);
+    // The lines' world orientation (heading included) on the hang point.
+    rig.root.rotation.set(0, 0, 0);
+    rig.hang.quaternion.copy(this.rotation);
   }
 
   /**
@@ -318,7 +346,7 @@ class RemoteAvatar {
 
   private addSkydiver(): SkydiveRig {
     const rig = createSkydiveRig();
-    this.wear(rig.skier);
+    this.wear(rig.pilot);
     this.root.add(rig.root);
     return rig;
   }
