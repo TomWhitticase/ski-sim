@@ -25,6 +25,7 @@ import {
   sheaveGeometry,
   towerGeometry,
 } from './carriers';
+import { STATIC_SHADOW_LAYER } from '../env/shadow-cadence';
 import { linePoints, LoopPath, loopCorners, maxStep, type TerminalFrame } from './loop';
 import { MAX_CARRIERS, type Operation, operation } from './operation';
 import { createTerminals, type Obstacle, type SignMount } from './terminals';
@@ -796,6 +797,8 @@ export class LiftSystem {
       list.forEach((matrix, i) => mesh.setMatrixAt(i, matrix));
       mesh.castShadow = shadows;
       mesh.receiveShadow = true;
+      // Towers stand still: they cast into the cached cascade beyond the nearest too.
+      if (shadows) mesh.layers.enable(STATIC_SHADOW_LAYER);
       mesh.computeBoundingSphere();
       this.root.add(mesh);
     };

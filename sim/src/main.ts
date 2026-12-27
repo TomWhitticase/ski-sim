@@ -733,6 +733,7 @@ async function main(): Promise<void> {
       mapSize: quality.shadowMapSize,
       cascades: quality.shadowCascades,
       distance: quality.shadowDistance,
+      near: quality.shadowNear,
     },
     renderer,
   );

@@ -36,7 +36,7 @@ export const SIMPLE: TreeShape = {
   radius: 0.2,
   undersides: true,
   trunk: false,
-  snow: 1.4,
+  snow: 1.5,
 };
 export const MINIMAL: TreeShape = {
   tiers: 2,

@@ -13,6 +13,11 @@ export interface Quality {
   /** Shadow map size per cascade (px). */
   shadowMapSize: number;
   shadowCascades: number;
+  /**
+   * How far the first cascade reaches (m), the one drawn every frame with everything that
+   * moves; 0 leaves the split to CSM. The others take only static casters and are cached.
+   */
+  shadowNear: number;
   /** How far shadows reach (m). */
   shadowDistance: number;
   /** × each tree detail level's distance. */
@@ -43,7 +48,8 @@ export const DESKTOP_QUALITY: Readonly<Quality> = {
   minPixelRatio: 1,
   antialias: true,
   shadowMapSize: 2048,
-  shadowCascades: 3,
+  shadowCascades: 4,
+  shadowNear: 600,
   shadowDistance: 30_000,
   forestDistance: 1,
   terrainLod: 1,
@@ -56,6 +62,7 @@ export const MOBILE_QUALITY: Readonly<Quality> = {
   antialias: false,
   shadowMapSize: 1024,
   shadowCascades: 2,
+  shadowNear: 0,
   shadowDistance: 12_000,
   forestDistance: 0.6,
   terrainLod: 0.6,

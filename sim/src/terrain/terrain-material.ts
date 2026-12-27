@@ -8,6 +8,7 @@ import {
   Fn,
   float,
   fwidth,
+  If,
   max,
   mix,
   modelWorldMatrix,
@@ -203,6 +204,13 @@ export function createTerrainMaterial(
   const oct = (n: number) => Math.max(1, Math.min(n, detail?.octaves ?? 1));
   const nearFade = (fade: [number, number]) =>
     smoothstep(fade[1] * fadeScale, fade[0] * fadeScale, dist);
+  // The detail noise is most of the terrain's GPU cost (dozens of 3-D Perlin evaluations a
+  // fragment), and each effect fades to exactly 0 by the end of its window, so it's only
+  // evaluated inside one (`If(within(end))`): the same image, at a fraction of the cost
+  // beyond a few hundred metres. Distance is smooth across the screen, so the branch is
+  // coherent. Nothing in those branches samples a texture or takes a derivative (both need
+  // uniform control flow); what they read is put in variables before them.
+  const within = (end: number) => dist.lessThan(end * fadeScale);
 
   let shadingNormal = normal;
   if (withSnowDetail) {
@@ -250,11 +258,19 @@ export function createTerrainMaterial(
   // bias how much rock there is, and the far layer passes no detail so it's unaffected).
   let rockShift = steepness.add(breakup.mul(0.06)).add(shift);
   if (active) {
-    rockShift = rockShift.add(
-      mx_fractal_noise_float(positionWorld.mul(0.45), oct(2))
-        .mul(0.05)
-        .mul(nearFade([45, 160])),
-    );
+    const base = rockShift;
+    rockShift = Fn(() => {
+      const shifted = base.toVar();
+      // Only within the dither's reach (beyond it the fade is exactly 0): see `within`.
+      If(within(160), () => {
+        shifted.addAssign(
+          mx_fractal_noise_float(positionWorld.mul(0.45), oct(2))
+            .mul(0.05)
+            .mul(nearFade([45, 160])),
+        );
+      });
+      return shifted;
+    })();
   }
   // A ploughed road and its cut/fill banks are packed snow and slush, not bare rock. Benching a
   // road level into a steep hillside leaves cut banks around 40° (pipeline TAN_CUT), which the
@@ -271,55 +287,74 @@ export function createTerrainMaterial(
   const snowy = rock.oneMinus().mul(water.oneMinus()).mul(tree.oneMinus());
   const offPiste = groomed.oneMinus();
 
-  if (active) {
-    // Micro-relief on off-piste snow: two octaves of fBm lumps plus a ridged sastrugi term
-    // (wind-carved ripples). Visual only — physics samples the smooth 4 m grid, so the skis
-    // don't follow it — and groomed pistes keep only a flat share of it.
-    const rAmp = nearFade(D.relief.fade)
-      .mul(snowy)
-      .mul(offPiste.mul(D.relief.offPiste).add(1 - D.relief.offPiste))
-      .mul(detailStrength);
-    const lump = mx_fractal_noise_vec3(positionWorld.mul(D.relief.freq[0]), oct(3)).mul(
-      D.relief.lump,
-    );
-    const grain = mx_fractal_noise_vec3(positionWorld.mul(D.relief.freq[1]), oct(2)).mul(
-      D.relief.grain,
-    );
-    const ridge = mx_fractal_noise_vec3(positionWorld.mul(D.relief.freq[2]).add(31), oct(2));
-    const sastrugi = vec3(abs(ridge.x).oneMinus(), 0, abs(ridge.z).oneMinus()).mul(
-      D.relief.sastrugi,
-    );
-    const rd = lump.add(grain).add(sastrugi).mul(rAmp);
-    shadingNormal = shadingNormal.add(vec3(rd.x, 0, rd.z)).normalize();
+  const baseNormal = shadingNormal;
+  material.normalNode = Fn(() => {
+    const n = baseNormal.toVar();
+    if (active) {
+      const snowyV = snowy.toVar();
+      const rockV = rock.toVar();
+      const offPisteV = offPiste.toVar();
+      // Micro-relief on off-piste snow: two octaves of fBm lumps plus a ridged sastrugi term
+      // (wind-carved ripples). Visual only — physics samples the smooth 4 m grid, so the skis
+      // don't follow it — and groomed pistes keep only a flat share of it.
+      If(within(D.relief.fade[1]).and(snowyV.greaterThan(0)), () => {
+        const rAmp = nearFade(D.relief.fade)
+          .mul(snowyV)
+          .mul(offPisteV.mul(D.relief.offPiste).add(1 - D.relief.offPiste))
+          .mul(detailStrength);
+        const lump = mx_fractal_noise_vec3(positionWorld.mul(D.relief.freq[0]), oct(3)).mul(
+          D.relief.lump,
+        );
+        const grain = mx_fractal_noise_vec3(positionWorld.mul(D.relief.freq[1]), oct(2)).mul(
+          D.relief.grain,
+        );
+        const ridge = mx_fractal_noise_vec3(positionWorld.mul(D.relief.freq[2]).add(31), oct(2));
+        const sastrugi = vec3(abs(ridge.x).oneMinus(), 0, abs(ridge.z).oneMinus()).mul(
+          D.relief.sastrugi,
+        );
+        const rd = lump.add(grain).add(sastrugi).mul(rAmp);
+        n.assign(n.add(vec3(rd.x, 0, rd.z)).normalize());
+      });
 
-    // 3-D detail normals: a craggy breakup on rock faces, plus a fine snow grain. Sampled
-    // in 3-D world space, so (unlike the 2-D tiling map) they never stretch at grazing
-    // angles or on vertical rock. Both fade in only near the camera.
-    const rockNear = nearFade(D.rock.fade).mul(rock).mul(detailStrength);
-    const rockD = mx_fractal_noise_vec3(positionWorld.mul(D.rock.freq[0]), oct(4)).mul(
-      D.rock.coarse,
-    );
-    const rockFine = mx_fractal_noise_vec3(positionWorld.mul(D.rock.freq[1]), oct(2)).mul(
-      D.rock.fine,
-    );
-    const snowGrain = mx_fractal_noise_vec3(positionWorld.mul(D.snowGrain.freq), oct(2))
-      .mul(D.snowGrain.strength)
-      .mul(nearFade(D.snowGrain.fade).mul(snowy).mul(detailStrength));
-    shadingNormal = shadingNormal.add(rockD.add(rockFine).mul(rockNear).add(snowGrain)).normalize();
+      // 3-D detail normals: a craggy breakup on rock faces, plus a fine snow grain. Sampled
+      // in 3-D world space, so (unlike the 2-D tiling map) they never stretch at grazing
+      // angles or on vertical rock. Both fade in only near the camera.
+      const detailN = vec3(0, 0, 0).toVar();
+      If(within(D.rock.fade[1]).and(rockV.greaterThan(0)), () => {
+        const rockNear = nearFade(D.rock.fade).mul(rockV).mul(detailStrength);
+        const rockD = mx_fractal_noise_vec3(positionWorld.mul(D.rock.freq[0]), oct(4)).mul(
+          D.rock.coarse,
+        );
+        const rockFine = mx_fractal_noise_vec3(positionWorld.mul(D.rock.freq[1]), oct(2)).mul(
+          D.rock.fine,
+        );
+        detailN.assign(rockD.add(rockFine).mul(rockNear));
+      });
+      If(within(D.snowGrain.fade[1]).and(snowyV.greaterThan(0)), () => {
+        const snowGrain = mx_fractal_noise_vec3(positionWorld.mul(D.snowGrain.freq), oct(2))
+          .mul(D.snowGrain.strength)
+          .mul(nearFade(D.snowGrain.fade).mul(snowyV).mul(detailStrength));
+        detailN.addAssign(snowGrain);
+      });
+      n.assign(n.add(detailN).normalize());
 
-    // Groomed corduroy: shallow ridges across the fall line (the macro normal's horizontal
-    // part), ~0.9 m apart. Direction is derived from the slope.
-    if (pistes) {
-      const fall = vec2(normal.x, normal.z);
-      const rip = sin(ground.xz.dot(fall).mul(D.corduroy.spacing))
-        .mul(D.corduroy.strength)
-        .mul(groomed)
-        .mul(nearFade(D.corduroy.fade))
-        .mul(detailStrength);
-      shadingNormal = shadingNormal.add(vec3(fall.x.mul(rip), 0, fall.y.mul(rip))).normalize();
+      // Groomed corduroy: shallow ridges across the fall line (the macro normal's horizontal
+      // part), ~0.9 m apart. Direction is derived from the slope.
+      if (pistes) {
+        const groomedV = groomed.toVar();
+        const fall = vec2(normal.x, normal.z).toVar();
+        If(within(D.corduroy.fade[1]).and(groomedV.greaterThan(0)), () => {
+          const rip = sin(ground.xz.dot(fall).mul(D.corduroy.spacing))
+            .mul(D.corduroy.strength)
+            .mul(groomedV)
+            .mul(nearFade(D.corduroy.fade))
+            .mul(detailStrength);
+          n.assign(n.add(vec3(fall.x.mul(rip), 0, fall.y.mul(rip))).normalize());
+        });
+      }
     }
-  }
-  material.normalNode = transformNormalToView(shadingNormal);
+    return transformNormalToView(n);
+  })();
 
   // Snow's albedo barely varies: a strong grey/blue breakup painted in read as dirt and
   // camouflage at 50-500 m. The blue of shade comes from the sky light (`env/sky-light.ts`).
@@ -545,26 +580,41 @@ export function createTerrainMaterial(
     // Sparse sun-catching crystals (roughness dips → sharp specular glints) and a broad
     // variation so the snow glistens unevenly rather than reading as matte. Both fade with
     // distance so the sparkle never aliases into static.
-    const sparkleN = mx_fractal_noise_float(positionWorld.mul(D.sparkle.freq), oct(2))
-      .mul(0.5)
-      .add(0.5);
-    const sparkle = step(D.sparkle.threshold, sparkleN).mul(snowy).mul(nearFade(D.sparkle.fade));
-    const vary = mx_fractal_noise_float(positionWorld.mul(D.roughnessVary.freq), oct(2))
-      .mul(D.roughnessVary.strength)
-      .mul(snowy);
-    roughness = roughness.add(vary).mul(sparkle.mul(D.sparkle.strength).oneMinus()).clamp(0.04, 1);
+    const base = roughness;
+    roughness = Fn(() => {
+      const snowyV = snowy.toVar();
+      const sparkle = float(0).toVar();
+      If(within(D.sparkle.fade[1]).and(snowyV.greaterThan(0)), () => {
+        const sparkleN = mx_fractal_noise_float(positionWorld.mul(D.sparkle.freq), oct(2))
+          .mul(0.5)
+          .add(0.5);
+        sparkle.assign(
+          step(D.sparkle.threshold, sparkleN).mul(snowyV).mul(nearFade(D.sparkle.fade)),
+        );
+      });
+      const vary = mx_fractal_noise_float(positionWorld.mul(D.roughnessVary.freq), oct(2))
+        .mul(D.roughnessVary.strength)
+        .mul(snowyV);
+      return base.add(vary).mul(sparkle.mul(D.sparkle.strength).oneMinus()).clamp(0.04, 1);
+    })();
   }
   material.roughnessNode = roughness;
 
   if (active) {
     // Cheap curvature ambient occlusion: darken hollows near the camera so convex and
     // concave snow no longer read identically (an approximation, not true occlusion).
-    const cavity = mx_fractal_noise_float(positionWorld.mul(D.ao.freq), oct(3)).mul(0.5).add(0.5);
-    material.aoNode = mix(
-      float(1),
-      mix(float(1 - D.ao.darken), float(1), cavity),
-      nearFade(D.ao.fade),
-    );
+    material.aoNode = Fn(() => {
+      const ao = float(1).toVar();
+      If(within(D.ao.fade[1]), () => {
+        const cavity = mx_fractal_noise_float(positionWorld.mul(D.ao.freq), oct(3))
+          .mul(0.5)
+          .add(0.5);
+        ao.assign(
+          mix(float(1), mix(float(1 - D.ao.darken), float(1), cavity), nearFade(D.ao.fade)),
+        );
+      });
+      return ao;
+    })();
   }
   material.metalness = 0;
   return material;

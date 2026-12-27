@@ -363,7 +363,14 @@ for (let r = 0; r < repeat; r++)
     }
     const rec = await page.evaluate(() => {
       const out = window.__sim.prof.take();
-      return { ...out, ratio: window.__sim.renderer.getPixelRatio(), runs: window.__sim.runs };
+      return {
+        ...out,
+        ratio: window.__sim.renderer.getPixelRatio(),
+        runs: window.__sim.runs,
+        // Cached shadow cascades drawn since loading, by cascade.
+        cascades: window.__sim.environment?.cascadeDraws,
+        frames: window.__sim.frames,
+      };
     });
     if (tracing) await browser.stopTracing();
     if (uploads) {
@@ -435,6 +442,14 @@ for (let r = 0; r < repeat; r++)
       for (const [n, s] of rows)
         console.log(
           `    ${n.padEnd(12)} mean ${s.mean.toFixed(2).padStart(6)}  p99 ${s.p99.toFixed(2).padStart(6)}  max ${s.max.toFixed(1).padStart(6)}  in hitches ${result.hitches[n].toFixed(2).padStart(6)}`,
+        );
+      if (rec.cascades)
+        console.log(
+          `    cached shadow cascades drawn since loading (${rec.frames} frames): ` +
+            [...rec.cascades]
+              .map((n, i) => (i ? `#${i} ${n ?? 0}` : ''))
+              .filter(Boolean)
+              .join(', '),
         );
     }
     await page.close();
