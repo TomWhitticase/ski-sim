@@ -13,6 +13,7 @@ import { AIRCRAFT_TYPES, type AircraftType, H125, PC6 } from '../controls/aircra
 import { Drone } from '../controls/drone-model';
 import type { FxSource } from '../fx/aircraft-fx';
 import { createGliderRig, type GliderRig, poseGlider } from '../controls/glider-controls';
+import { DEFAULT_OUTFIT, type Outfit, outfitsEqual } from '../controls/outfit';
 import { SkierModel } from '../controls/ski-model';
 import { createSkydiveRig, poseSkydiver, type SkydiveRig } from '../controls/skydive-controls';
 import { initialStance } from '../controls/ski-stance';
@@ -78,6 +79,8 @@ class RemoteAvatar {
   readonly head = new Vector3();
   visible = false;
   occluded = false;
+  /** What they wear (from the roster). */
+  private outfit: Outfit = DEFAULT_OUTFIT;
 
   constructor(
     readonly player: number,
@@ -101,6 +104,30 @@ class RemoteAvatar {
   rename(name: string): void {
     const el = this.tag.querySelector('.label-name')!;
     if (el.textContent !== name) el.textContent = name;
+  }
+
+  /** Their outfit, on every model built for them (and the ones built later). */
+  dress(outfit: Outfit): void {
+    if (outfitsEqual(outfit, this.outfit)) return;
+    this.outfit = outfit;
+    for (const m of this.wearers()) m.setOutfit(outfit);
+  }
+
+  private wearers(): SkierModel[] {
+    return [
+      this.skier,
+      this.glider?.pilot,
+      this.sled?.rider,
+      this.aircraft?.pilot,
+      this.skydiver?.skier,
+    ].filter((m): m is SkierModel => !!m);
+  }
+
+  /** A new model in their colour and outfit. */
+  private wear(model: SkierModel): SkierModel {
+    model.setOutfit(this.outfit);
+    model.setJacket(playerColour(this.player));
+    return model;
   }
 
   /** Pose whichever model this mode uses from `this.state`; hide the rest. */
@@ -259,23 +286,21 @@ class RemoteAvatar {
   }
 
   private addSkier(): SkierModel {
-    const skier = new SkierModel();
-    skier.setJacket(playerColour(this.player));
+    const skier = this.wear(new SkierModel());
     this.root.add(skier.root);
     return skier;
   }
 
   private addGlider(): GliderRig {
     const rig = createGliderRig();
-    rig.pilot.setJacket(playerColour(this.player));
+    this.wear(rig.pilot);
     this.root.add(rig.root);
     return rig;
   }
 
   private addSled(): { parts: SnowmobileParts; rider: SkierModel } {
     const parts = createSnowmobile();
-    const rider = new SkierModel();
-    rider.setJacket(playerColour(this.player));
+    const rider = this.wear(new SkierModel());
     rider.setStowed(true);
     parts.seat.add(rider.root);
     this.root.add(parts.root);
@@ -284,7 +309,7 @@ class RemoteAvatar {
 
   private addSkydiver(): SkydiveRig {
     const rig = createSkydiveRig();
-    rig.skier.setJacket(playerColour(this.player));
+    this.wear(rig.skier);
     this.root.add(rig.root);
     return rig;
   }
@@ -295,8 +320,7 @@ class RemoteAvatar {
     type: AircraftType;
   } {
     const parts = createAircraft(type);
-    const pilot = new SkierModel();
-    pilot.setJacket(playerColour(this.player));
+    const pilot = this.wear(new SkierModel());
     pilot.setStowed(true);
     parts.seat.add(pilot.root);
     this.root.add(parts.root);
@@ -489,6 +513,7 @@ export class RemotePlayers {
         this.scene.add(avatar.root);
       }
       avatar.rename(p.name);
+      avatar.dress(p.outfit);
       avatar.visible = p.interp.sample(now, avatar.state);
       avatar.root.visible = avatar.visible;
       if (avatar.visible) avatar.pose(dt, this.groundHeight, this.carrierFrame);

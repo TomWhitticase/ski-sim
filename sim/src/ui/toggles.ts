@@ -13,6 +13,7 @@ export type TabName =
   | 'graphics'
   | 'controls'
   | 'ski'
+  | 'wardrobe'
   | 'rules'
   | 'time'
   | 'weather'
@@ -489,6 +490,14 @@ export function createEntries(d: ToggleDeps): Entry[] {
       icon: 'ski',
       synonyms: ['equipment', 'gear', 'snowboard setup', 'skis'],
       ...tab('ski'),
+    },
+    {
+      id: 'tab-wardrobe',
+      label: 'Wardrobe',
+      hint: 'What your skier wears: body, jacket, trousers, helmet, colours',
+      icon: 'ski',
+      synonyms: ['outfit', 'clothes', 'jacket', 'helmet', 'beanie', 'character', 'avatar'],
+      ...tab('wardrobe'),
     },
     {
       id: 'tab-rules',

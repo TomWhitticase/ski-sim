@@ -138,6 +138,9 @@ import {
 } from './pistes/pistes';
 import { loadPose, type Pose, savePose } from './nav/pose';
 import { showCredits } from './ui/credits';
+import { WardrobeMenu } from './ui/wardrobe-menu';
+import { humanViewer } from './controls/human-body';
+import { loadOutfit, type Outfit, sanitizeOutfit, saveOutfit } from './controls/outfit';
 import { BodyMarker } from './ui/body-marker';
 import { DisplayMenu } from './ui/display-menu';
 import { ICONS } from './ui/icons';
@@ -417,6 +420,20 @@ async function main(): Promise<void> {
     },
   );
   $('#open-ski-setup').addEventListener('click', () => skiSetup.open());
+  // What your skier wears (Options → Wardrobe). `?skier=classic|female|male` overrides the
+  // body for one load (tests), without saving.
+  let outfit: Outfit = loadOutfit(localStorage);
+  {
+    const body = params.get('skier');
+    if (body) outfit = sanitizeOutfit({ ...outfit, body });
+  }
+  let changeOutfit: () => void = () => {};
+  const wardrobe = new WardrobeMenu($('#opt-wardrobe'), outfit, (o) => {
+    outfit = o;
+    saveOutfit(localStorage, o);
+    changeOutfit();
+  });
+  $('#open-wardrobe').addEventListener('click', () => wardrobe.open());
   loadCamera(localStorage);
   const settingsMenu = new SettingsMenu($('#opt-camera'), () => saveCamera(localStorage));
   $('#open-settings').addEventListener('click', () => settingsMenu.open());
@@ -1055,6 +1072,23 @@ async function main(): Promise<void> {
   scene.add(fleet.root);
   // Riding in someone else's aircraft, and the party's shared fleet (see net/fleet.ts).
   const passenger = new PassengerControls(camera);
+  /** Every model of you (whichever mode shows it), for your jacket colour and outfit. */
+  const ownModels = () => [
+    ski.model,
+    glider.pilot,
+    sled.rider,
+    plane.pilot,
+    heli.pilot,
+    skydiver.pilot,
+    passenger.model,
+  ];
+  changeOutfit = () => {
+    for (const model of ownModels()) model.setOutfit(outfit);
+    restyled();
+  };
+  /** The party hears of it (set once multiplayer exists, below). */
+  let restyled = () => {};
+  for (const model of ownModels()) model.setOutfit(outfit);
   const fleetSync = new FleetSync(fleet, [plane, heli], (ctl, by) => {
     // Someone climbed into the one you left: it's theirs now.
     if (body === ctl.type.kind) body = null;
@@ -1347,17 +1381,9 @@ async function main(): Promise<void> {
         partyHud.notify(text, text.includes('following in') ? 'follow' : text);
       },
       setJacket: (colour) => {
-        for (const model of [
-          ski.model,
-          glider.pilot,
-          sled.rider,
-          plane.pilot,
-          heli.pilot,
-          skydiver.pilot,
-        ]) {
-          model.setJacket(colour);
-        }
+        for (const model of ownModels()) model.setJacket(colour);
       },
+      outfit: () => outfit,
       roomChanged: () => {
         if (!multiplayer.active) {
           fleetSync.clear(); // nobody else's aircraft any more
@@ -1974,6 +2000,8 @@ async function main(): Promise<void> {
   $('#pause-map').addEventListener('click', openMap);
   $('#pause-options').addEventListener('click', () => settingsMenu.open());
   $('#pause-multiplayer').addEventListener('click', () => multiplayer.menu.open());
+  $('#pause-wardrobe').addEventListener('click', () => wardrobe.open());
+  restyled = () => multiplayer.restyle();
   // On the pause menu: the game you're in, if any.
   document.addEventListener('pointerlockchange', () => {
     if (input.locked) return;
@@ -1999,6 +2027,7 @@ async function main(): Promise<void> {
     graphics: graphicsMenu,
     controls: menu.controls,
     ski: skiSetup,
+    wardrobe,
     rules: rulesMenu,
     time: timeMenu,
     weather: weatherMenu,
@@ -2501,6 +2530,7 @@ async function main(): Promise<void> {
     last = now;
     // The fullscreen map covers everything; skip 3D work while it's open.
     if (worldMap.isOpen) return;
+    humanViewer.copy(camera.position); // MakeHuman skiers near or far (last frame's camera)
 
     lifts.update(dt, camera.position);
     prof.lap('lifts');

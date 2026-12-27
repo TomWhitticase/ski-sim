@@ -6,6 +6,7 @@ import {
   encodeState,
   type PlayerState,
 } from './codec';
+import { type Outfit, sanitizeOutfit } from '../controls/outfit';
 import type { SharedWeather } from '../env/weather-control';
 import { type GameRules, sanitizeRules } from '../game/rules';
 import {
@@ -28,7 +29,7 @@ const shownName = (name: string) => cleanName(name) || DEFAULT_NAME;
 export type Role = 'host' | 'guest';
 
 /** Bump when the wire format changes, so mismatched builds refuse rather than garble. */
-export const NET_VERSION = 11;
+export const NET_VERSION = 12;
 /** States sent per second. */
 export const SEND_HZ = 12;
 /** A peer silent for this long has gone (ms). */
@@ -43,9 +44,18 @@ const FLEET_CHECK = 400;
 const FLEET_RESEND = 4000;
 
 export type Control =
-  | { t: 'hello'; v: number; role: Role; name: string; resort: string; since?: number }
+  | {
+      t: 'hello';
+      v: number;
+      role: Role;
+      name: string;
+      resort: string;
+      since?: number;
+      /** What the player wears (12). */
+      outfit?: Outfit;
+    }
   | { t: 'welcome'; player: number }
-  | { t: 'roster'; players: { player: number; name: string }[] }
+  | { t: 'roster'; players: { player: number; name: string; outfit?: Outfit }[] }
   | { t: 'reject'; reason: 'full' | 'version' }
   | { t: 'ping'; at: number }
   | { t: 'pong'; at: number; clock: SharedClock }
@@ -79,6 +89,8 @@ export interface SessionWorld {
   readonly resort: string;
   /** Your player name (it can change mid-game). */
   name(): string;
+  /** What you wear (it can change mid-game). */
+  outfit(): Outfit;
   /** Fill in your own current state (time is set by the session). */
   sample(out: PlayerState): void;
   /** Host: the clocks guests follow. */
@@ -118,6 +130,8 @@ export interface Player {
   /** 0 is the host; guests get 1..15. */
   player: number;
   name: string;
+  /** What they wear (as they chose it: their jacket may follow their player colour). */
+  outfit: Outfit;
   /** Host side: the guest's transport id. */
   peer?: string;
   readonly interp: Interpolator;
@@ -184,13 +198,20 @@ export class NetSession {
   }
 
   /** Roster names, you included, host first. */
-  names(): { player: number; name: string; you: boolean }[] {
-    const all = [...this.players.values()].map(({ player, name }) => ({
+  names(): { player: number; name: string; outfit: Outfit; you: boolean }[] {
+    const all = [...this.players.values()].map(({ player, name, outfit }) => ({
       player,
       name,
+      outfit,
       you: false,
     }));
-    if (this.self !== null) all.push({ player: this.self, name: this.world.name(), you: true });
+    if (this.self !== null)
+      all.push({
+        player: this.self,
+        name: this.world.name(),
+        outfit: this.world.outfit(),
+        you: true,
+      });
     return all.sort((a, b) => a.player - b.player);
   }
 
@@ -304,7 +325,7 @@ export class NetSession {
     if (this.players.size > 0) this.transport.sendControl({ t: 'fleet-event', e });
   }
 
-  /** Your name changed: the host updates the roster. */
+  /** Your name or outfit changed: the host updates the roster. */
   rename(): void {
     if (this.over) return;
     if (this.role === 'host') this.broadcastRoster();
@@ -346,8 +367,9 @@ export class NetSession {
     if (this.over) return;
     const { resort } = this.world;
     const name = this.world.name();
+    const outfit = this.world.outfit();
     this.transport.sendControl(
-      { t: 'hello', v: NET_VERSION, role: this.role, name, resort, since: this.since },
+      { t: 'hello', v: NET_VERSION, role: this.role, name, resort, since: this.since, outfit },
       peer,
     );
   }
@@ -378,10 +400,17 @@ export class NetSession {
         const player = freeNumber(this.players);
         if (player === null)
           return this.transport.sendControl({ t: 'reject', reason: 'full' }, peer);
-        guest = { player, name: shownName(m.name), peer, interp: new Interpolator() };
+        guest = {
+          player,
+          name: shownName(m.name),
+          outfit: sanitizeOutfit(m.outfit),
+          peer,
+          interp: new Interpolator(),
+        };
         this.players.set(player, guest);
       }
       guest.name = shownName(m.name);
+      guest.outfit = sanitizeOutfit(m.outfit);
       guest.interp.heard(now);
       this.transport.sendControl({ t: 'welcome', player: guest.player }, peer);
       this.transport.sendControl({ t: 'sync', clock: this.world.clock() }, peer);
@@ -434,11 +463,14 @@ export class NetSession {
         this.rejoin = true;
       }
       for (const n of this.players.keys()) if (!listed.has(n)) this.players.delete(n);
-      for (const { player, name } of m.players) {
+      for (const { player, name, outfit: worn } of m.players) {
         if (player === this.self) continue;
         const p = this.players.get(player);
-        if (p) p.name = name;
-        else this.players.set(player, { player, name, interp: new Interpolator() });
+        const outfit = sanitizeOutfit(worn);
+        if (p) {
+          p.name = name;
+          p.outfit = outfit;
+        } else this.players.set(player, { player, name, outfit, interp: new Interpolator() });
       }
       this.events.roster();
     } else if (m.t === 'reject') {
@@ -507,7 +539,7 @@ export class NetSession {
   }
 
   private broadcastRoster(): void {
-    const players = this.names().map(({ player, name }) => ({ player, name }));
+    const players = this.names().map(({ player, name, outfit }) => ({ player, name, outfit }));
     this.transport.sendControl({ t: 'roster', players });
     this.events.roster();
   }

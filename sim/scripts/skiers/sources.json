@@ -1,0 +1,172 @@
+{
+  "about": "Third-party assets in the MakeHuman skiers (sim/src/assets/skiers/*.glb), built by sim/scripts/skiers/build.sh. Shown in Data & credits.",
+  "assets": [
+    {
+      "id": "makehuman",
+      "title": "MakeHuman base mesh, skins, eyes, eyebrows and eyelashes (system assets)",
+      "author": "MakeHuman Community",
+      "licence": "CC0 1.0",
+      "url": "https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html",
+      "files": {
+        "pack": "http://files.makehumancommunity.org/asset_packs/makehuman_system_assets/makehuman_system_assets_cc0.zip"
+      },
+      "note": "Body, skin and rig built with MPFB 2 (GPL tool; its output is not covered by the GPL)."
+    },
+    {
+      "id": "puffer-jacket",
+      "title": "Elvs winter puffer jacket ladies1",
+      "use": "Quilted puffer jacket",
+      "author": "Elvaerwyn",
+      "licence": "CC BY 4.0",
+      "makehumanAsset": 2091,
+      "url": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1060912875/skisuit_opill.png",
+      "files": {
+        "obj": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1487939975/elvs_puffer_jacket_2.obj",
+        "mhmat": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1905037883/elvs_puffer_jacket_2.mhmat",
+        "normals": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/254415577/normals.png",
+        "mhclo": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1638901340/elvs_puffer_jacket_2.mhclo",
+        "diffuse": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/434510399/jackettexture1.png"
+      }
+    },
+    {
+      "id": "puffer-pants",
+      "title": "Elvs winter puffer pant Ladies1",
+      "use": "Padded ski trousers",
+      "author": "Elvaerwyn",
+      "licence": "CC BY 4.0",
+      "makehumanAsset": 2092,
+      "url": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1112540319/skisuit_opill.png",
+      "files": {
+        "obj": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/42798735/Elvs_winter_puffpant_l2.obj",
+        "mhmat": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1872027515/Elvs_winter_puffpant_l2.mhmat",
+        "normals": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/780829270/pantnormals.png",
+        "mhclo": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1008705832/Elvs_winter_puffpant_l2.mhclo",
+        "diffuse": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/366558813/paddedpantex1teal.png"
+      }
+    },
+    {
+      "id": "shell-jacket-m",
+      "title": "EMT Uniform Jacket",
+      "use": "Shell jacket (men)",
+      "author": "Elvaerwyn and punkduck",
+      "licence": "CC BY 4.0",
+      "makehumanAsset": 1953,
+      "url": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/822265777/rescuejacketpant.png",
+      "files": {
+        "obj": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/804169274/rescueteam_jacket_male.obj",
+        "mhmat": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/780467381/rescueteam_jacket_male.mhmat",
+        "mhclo": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1972255610/rescueteam_jacket_male.mhclo",
+        "diffuse": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1536004468/rescueteam_jacket.png"
+      }
+    },
+    {
+      "id": "shell-jacket-f",
+      "title": "EMT Uniform Jacket~Ladies",
+      "use": "Shell jacket (women)",
+      "author": "Elvaerwyn and punkduck",
+      "licence": "CC BY 4.0",
+      "makehumanAsset": 1960,
+      "url": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/463142362/emt_female_opill.png",
+      "files": {
+        "obj": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1118073046/rescueteam_jacket_female.obj",
+        "mhmat": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/2121282524/rescueteam_jacket_female.mhmat",
+        "mhclo": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1882689301/rescueteam_jacket_female.mhclo",
+        "diffuse": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/757754335/rescueteam_jacket.png"
+      }
+    },
+    {
+      "id": "shell-pants-m",
+      "title": "EMT Uniform Pant",
+      "use": "Shell trousers (men)",
+      "author": "Elvaerwyn and punkduck",
+      "licence": "CC BY 4.0",
+      "makehumanAsset": 1954,
+      "url": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1552669228/rescuejacketpant.png",
+      "files": {
+        "obj": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1776666629/rescueteam_pants_male.obj",
+        "mhmat": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/950324739/rescueteam_pants_male.mhmat",
+        "mhclo": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/748776189/rescueteam_pants_male.mhclo",
+        "diffuse": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/172685228/rescueteam_pants.png"
+      }
+    },
+    {
+      "id": "shell-pants-f",
+      "title": "EMT Uniform Pant~Ladies",
+      "use": "Shell trousers (women)",
+      "author": "Elvaerwyn and punkduck",
+      "licence": "CC BY 4.0",
+      "makehumanAsset": 1959,
+      "url": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/752337419/emt_female_opill.png",
+      "files": {
+        "obj": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1629416532/rescueteam_pants_female.obj",
+        "mhmat": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/803225822/rescueteam_pants_female.mhmat",
+        "mhclo": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/381979646/rescueteam_pants_female.mhclo",
+        "diffuse": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/2070000373/rescueteam_pants.png"
+      }
+    },
+    {
+      "id": "race-suit-m",
+      "title": "Elvs Racing Fire suit Male1",
+      "use": "Race suit (men)",
+      "author": "Elvaerwyn",
+      "licence": "CC BY 4.0",
+      "makehumanAsset": 2866,
+      "url": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/727617293/suitopill.png",
+      "files": {
+        "obj": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1542189357/elvs_race_suit_male1.obj",
+        "mhmat": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1287585015/elvs_race_suit_male1.mhmat",
+        "normals": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/527491911/normals1.png",
+        "mhclo": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1564312885/elvs_race_suit_male1.mhclo",
+        "diffuse": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/707902761/racesuittex10.png"
+      }
+    },
+    {
+      "id": "race-suit-f",
+      "title": "Elvs Racing Fire suit Female1",
+      "use": "Race suit (women)",
+      "author": "Elvaerwyn",
+      "licence": "CC BY 4.0",
+      "makehumanAsset": 2867,
+      "url": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/698473880/ladiesraceopill.png",
+      "files": {
+        "obj": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/649836632/elvs_race_suit_female1.obj",
+        "mhmat": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1647297584/elvs_race_suit_female1.mhmat",
+        "normals": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1803190410/femnormals1.png",
+        "mhclo": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1108359641/elvs_race_suit_female1.mhclo",
+        "diffuse": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/259290896/femaleracetex1.png"
+      }
+    },
+    {
+      "id": "hoodie",
+      "title": "Elvs Hooded Sweat Jacket1",
+      "use": "Hooded sweat jacket",
+      "author": "Elvaerwyn",
+      "licence": "CC BY 4.0",
+      "makehumanAsset": 1450,
+      "url": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/285823101/hoodiedown_opill.png",
+      "files": {
+        "obj": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/706969944/ladieshoodiedown1.obj",
+        "mhmat": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/159482198/ladieshoodiedown1.mhmat",
+        "normals": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/2032104744/normalshoodie.png",
+        "mhclo": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/1008277835/ladieshoodiedown1.mhclo",
+        "diffuse": "http://files.makehumancommunity.org/sites/default/files/clothes/2512/191386902/hoodietex1.png"
+      }
+    },
+    {
+      "id": "beanie",
+      "title": "Knitted Hat 01",
+      "use": "Knitted hat",
+      "author": "Mindfront",
+      "licence": "CC BY 4.0",
+      "makehumanAsset": 745,
+      "url": "http://files.makehumancommunity.org/sites/default/files/clothes/1422/586401628/Knitted_Hat_01_PIC.png",
+      "files": {
+        "obj": "http://files.makehumancommunity.org/sites/default/files/clothes/1422/843175107/knitted_hat_01.obj",
+        "mhmat": "http://files.makehumancommunity.org/sites/default/files/clothes/1422/1662753144/knitted_hat_01.mhmat",
+        "normals": "http://files.makehumancommunity.org/sites/default/files/clothes/1422/443039347/Knitted_Hat_01_NRM.png",
+        "mhclo": "http://files.makehumancommunity.org/sites/default/files/clothes/1422/1307585204/knitted_hat_01.mhclo",
+        "diffuse": "http://files.makehumancommunity.org/sites/default/files/clothes/1422/1291760706/Knitted_Hat_01.png"
+      }
+    }
+  ]
+}

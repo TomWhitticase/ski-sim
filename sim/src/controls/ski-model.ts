@@ -11,6 +11,7 @@ import {
   LatheGeometry,
   Matrix4,
   Mesh,
+  type Object3D,
   MeshStandardNodeMaterial,
   Quaternion,
   Shape,
@@ -31,6 +32,8 @@ import {
 } from './board-stance';
 import { DEFAULT_BOARD_SETUP, type BoardSetup } from './discipline';
 import { headGeometries } from './skier-head';
+import { HumanBody, type HumanKind, type SkierTargets } from './human-body';
+import { DEFAULT_OUTFIT, type Outfit, garmentColour, garmentsFor, jacketColour } from './outfit';
 import { type BodyPose, SkierBody } from './skier-body';
 import { gearMaterial, mergeParts, place, shared } from './skier-gear';
 import { DEFAULT_SETUP, type SkiDimensions, type SkiSetup, skiDimensions } from './ski-setup';
@@ -301,7 +304,7 @@ export class SkierModel {
       m.castShadow = true;
       return m;
     };
-    const put = (parent: Group, m: Mesh, x = 0, y = 0, z = 0) => {
+    const put = (parent: Object3D, m: Mesh, x = 0, y = 0, z = 0) => {
       m.position.set(x, y, z);
       parent.add(shade(m));
       return m;
@@ -315,14 +318,24 @@ export class SkierModel {
     const parts = headGeometries();
     helmet.side = DoubleSide; // the peak is a single sheet, the shell open underneath
     frame.side = DoubleSide;
-    for (const [geometry, material] of [
-      [parts.gaiter, gaiter],
-      [parts.helmet, helmet],
-      [parts.frame, frame],
-      [parts.lens, lens],
-      [parts.strap, strap],
-    ] as const)
-      put(head, new Mesh(geometry, material));
+    this.helmetMaterial = helmet;
+    const [gaiterMesh, helmetMesh] = (
+      [
+        [parts.gaiter, gaiter],
+        [parts.helmet, helmet],
+        [parts.goggleFrame, frame],
+        [parts.lens, lens],
+        [parts.strap, strap],
+      ] as const
+    ).map(([geometry, material]) => put(head, new Mesh(geometry, material)));
+    this.gaiter = gaiterMesh!;
+    this.helmet = helmetMesh!;
+    // The vents and ear pads ride on the helmet (which sits lower on a real face, below).
+    put(this.helmet, new Mesh(parts.vents, frame));
+    // A knitted beanie in place of the helmet (the outfit's headwear).
+    this.beanieMaterial = mat(0x23272c, 0.95);
+    this.beanie = put(head, new Mesh(parts.beanie, this.beanieMaterial));
+    this.beanie.visible = false;
     this.chest.add(head);
     this.controller.root.visible = false;
     this.chest.add(this.controller.root);
@@ -484,16 +497,125 @@ export class SkierModel {
     // A skier's forearms and gloves stay in view (on the poles in the bottom corners).
     this.body.forearms.visible = upper || !this.snowboard;
     this.body.legs.visible = !firstPerson || legs;
+    this.showBody();
+  }
+
+  /**
+   * With a MakeHuman body: it replaces the code-built torso and legs in third person, and
+   * our gloves (on the code-built forearms, their sleeve ends inside its sleeves) stay on.
+   * In first person the camera would sit in its neck, so it's hidden and the code-built
+   * forearms (and seated legs) show as without it, in the outfit's colours.
+   */
+  private showBody(): void {
+    const human = this.humanShown;
+    if (this.human) this.human.root.visible = human && !this.firstPerson;
+    if (!human) {
+      this.body.upper.visible = !this.firstPerson;
+      this.body.forearms.visible = !this.firstPerson || !this.snowboard;
+      this.body.legs.visible = !this.firstPerson || this.firstPersonLegs;
+    } else if (!this.firstPerson) {
+      this.body.upper.visible = false;
+      this.body.forearms.visible = true;
+      this.body.legs.visible = false;
+    }
+    this.showHead();
   }
 
   private firstPerson = false;
   private firstPersonLegs = false;
   private strap!: MeshStandardNodeMaterial;
+  private helmetMaterial!: MeshStandardNodeMaterial;
+  private beanieMaterial!: MeshStandardNodeMaterial;
+  private helmet!: Mesh;
+  private gaiter!: Mesh;
+  private beanie!: Mesh;
+  /** The MakeHuman body, when the outfit has one (null: the code-built skier). */
+  human: HumanBody | null = null;
+  private outfit: Outfit = { ...DEFAULT_OUTFIT, body: 'classic' };
+  /** Where the camera looking at this skier is (world; default: the world's camera). */
+  lodViewer: Vector3 | null = null;
+  /** The player's colour (null: the default teal), which the jacket takes unless dyed. */
+  private playerColour: string | null = null;
 
   /** Jacket colour (CSS colour; null = the default teal). Multiplayer: the player's colour. */
   setJacket(colour: string | null): void {
-    this.body.setJacket(colour ?? JACKET);
-    this.strap.color.set(colour ?? JACKET);
+    this.playerColour = colour;
+    this.applyColours();
+  }
+
+  /**
+   * What the skier wears (`outfit.ts`): a MakeHuman body (loaded the first time it's worn;
+   * the code-built one shows until then) or the classic one, the garments and colours.
+   */
+  setOutfit(outfit: Outfit): void {
+    this.outfit = { ...outfit };
+    const kind: HumanKind | null = outfit.body === 'classic' ? null : outfit.body;
+    if ((this.human?.kind ?? null) !== kind) {
+      if (this.human) {
+        this.root.remove(this.human.root);
+        this.human.dispose();
+      }
+      this.human = kind ? new HumanBody(kind, () => this.humanReady()) : null;
+      if (this.human) {
+        if (this.lodViewer) this.human.viewer = this.lodViewer;
+        this.root.add(this.human.root);
+      }
+      this.showBody();
+    }
+    this.applyColours();
+  }
+
+  get currentOutfit(): Outfit {
+    return this.outfit;
+  }
+
+  private applyColours(): void {
+    const o = this.outfit;
+    const jacket = jacketColour(o, this.playerColour) ?? `#${JACKET.toString(16).padStart(6, '0')}`;
+    this.body.setJacket(jacket);
+    this.body.setPants(o.pantsColour);
+    this.body.setGloves(o.gloves);
+    this.strap.color.set(jacket);
+    this.helmetMaterial.color.set(o.headColour);
+    this.beanieMaterial.color.set(o.headColour);
+    if (this.human) {
+      const shown = garmentsFor(o);
+      this.human.setGarments(shown, new Map(shown.map((g) => [g, garmentColour(g, o, jacket)])));
+    }
+    this.showHead();
+  }
+
+  /** A MakeHuman body has arrived: pose it and swap it in. */
+  private humanReady(): void {
+    if (this.opacity < 1) {
+      const o = this.opacity;
+      this.opacity = 1;
+      this.setOpacity(o);
+    }
+    if (this.lastStance) this.apply(this.lastStance, this.lastUp);
+    this.applyColours();
+    this.showBody();
+  }
+
+  /** The human's ready (else the code-built body stands in). */
+  private get humanShown(): boolean {
+    return !!this.human?.isReady;
+  }
+
+  /** Helmet or beanie; a real face shows no neck gaiter. */
+  private showHead(): void {
+    const human = this.humanShown;
+    const beanie = this.outfit.head === 'beanie';
+    this.helmet.visible = !beanie;
+    // On a real face, the helmet's front edge comes down to the goggles' top (on ours the
+    // gaiter fills the band between).
+    this.helmet.position.y = human ? -HELMET_DROP : 0;
+    this.beanie.visible = beanie && !human; // a MakeHuman wears the knitted hat in its GLB
+    this.gaiter.visible = !human;
+    if (!human) {
+      this.head.position.copy(HEAD_POSITION);
+      this.head.scale.setScalar(1);
+    }
   }
 
   /**
@@ -512,6 +634,77 @@ export class SkierModel {
 
   /** `up`: the direction the body balances along, in the skier's (slope-aligned) frame. */
   apply(stance: Stance, up: Vector3 = Y_AXIS): void {
+    this.applyPose(stance, up);
+    if (this.human?.isReady) this.poseHuman();
+  }
+
+  private readonly targets: SkierTargets = {
+    pelvisQ: new Quaternion(),
+    chestQ: new Quaternion(),
+    headQ: new Quaternion(),
+    hips: [new Vector3(), new Vector3()],
+    knees: [new Vector3(), new Vector3()],
+    ankles: [new Vector3(), new Vector3()],
+    feetQ: [new Quaternion(), new Quaternion()],
+    shoulders: [new Vector3(), new Vector3()],
+    elbows: [new Vector3(), new Vector3()],
+    wrists: [new Vector3(), new Vector3()],
+    thumbs: [new Vector3(), new Vector3()],
+  };
+
+  /** Drive the MakeHuman skeleton from this pose's joints, and fit the helmet to its head. */
+  private poseHuman(): void {
+    const human = this.human!;
+    const j = this.joints;
+    const t = this.targets;
+    const feet = [this.skis.left, this.skis.right];
+    const poles = this.poles[0]!.visible && !this.flyingDrone;
+    for (let i = 0; i < 2; i++) {
+      const palm = j.palms[i]!;
+      // The wrist: just up the forearm from the glove's palm.
+      const back = scratchV.copy(j.elbows[i]!).sub(palm).normalize();
+      t.wrists[i]!.copy(palm).addScaledVector(back, 0.08);
+      if (poles) t.thumbs[i]!.set(0, 1, 0).applyQuaternion(this.poles[i]!.quaternion);
+      else t.thumbs[i]!.set(0, 0.3, -1).applyQuaternion(this.chest.quaternion);
+      t.hips[i]!.copy(j.hips[i]!);
+      t.knees[i]!.copy(j.knees[i]!);
+      t.ankles[i]!.copy(j.ankles[i]!);
+      t.elbows[i]!.copy(j.elbows[i]!);
+      t.shoulders[i]!.copy(j.shoulders[i]!);
+      t.feetQ[i]!.copy(feet[i]!.group.quaternion);
+    }
+    t.pelvisQ.copy(j.pelvisQ);
+    t.chestQ.copy(j.chestQ);
+    t.headQ.copy(this.chest.quaternion).multiply(this.head.quaternion);
+    human.update(t);
+    this.fitHelmet();
+  }
+
+  /**
+   * Our helmet and goggles (built round the code-built head) fitted to the MakeHuman head:
+   * scaled to its skull (width, height from the eyes to the crown) and placed so the goggles
+   * sit over its eyes and the helmet's front on its forehead, so no forehead shows between.
+   */
+  private fitHelmet(): void {
+    const human = this.human!;
+    const a = human.anchors;
+    if (!a) return;
+    const sx = a.halfWidth / FIT.halfWidth;
+    const sy = (a.crown.y - a.eyes.y) / (FIT.crown - FIT.eyes);
+    const sz = (sx + sy) / 2;
+    this.head.scale.set(sx * FIT.margin, sy * FIT.margin, sz * FIT.margin);
+    // Where the helmet's origin goes, from the head bone, in the head's frame.
+    const origin = scratchV.set(
+      a.eyes.x,
+      a.eyes.y - sy * FIT.margin * FIT.eyes,
+      a.forehead.z - sz * FIT.margin * FIT.forehead,
+    );
+    origin.applyQuaternion(this.targets.headQ).add(human.headPos);
+    this.chest.updateMatrix();
+    this.head.position.copy(origin.applyMatrix4(inverse.copy(this.chest.matrix).invert()));
+  }
+
+  private applyPose(stance: Stance, up: Vector3 = Y_AXIS): void {
     this.lastStance = stance;
     this.lastUp.copy(up);
     // On a board: ride sideways (riding, and standing on it flying the drone), or seated on a
@@ -1203,6 +1396,15 @@ function poleGripGeometry(): BufferGeometry {
 const BOOT_SOLE = UNDERFOOT + 0.026;
 /** The default jacket: deep teal. */
 const JACKET = 0x0b7285;
+/** The code-built head on the chest. */
+const HEAD_POSITION = new Vector3(0, 0.67, -0.01);
+/**
+ * The code-built head's anchors (head-local m, `skier-head.ts`): the eyes' height (the
+ * goggles' middle), the skull's top under the helmet, its half-width above the eyes and the
+ * forehead's front; `margin` leaves room for padding.
+ */
+const HELMET_DROP = 0.013;
+const FIT = { eyes: -0.002, crown: 0.094, halfWidth: 0.072, forehead: -0.084, margin: 1.03 };
 const ANKLE_HEIGHT = 0.2; // ankle joint above the base of the ski, inside the boot
 /** Lowest a gloved hand goes above the snow, and a pole tip (m); pole grip to tip. */
 const HAND_CLEARANCE = 0.42;

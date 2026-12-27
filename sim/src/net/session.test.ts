@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { DEFAULT_OUTFIT, type Outfit } from '../controls/outfit';
 import { EVERYTHING_ON, type GameRules, REALISTIC } from '../game/rules';
 import type { PlayerState } from './codec';
 import type { SharedWeather } from '../env/weather-control';
@@ -67,8 +68,10 @@ function player(
     since?: number;
     rules?: GameRules;
     weather?: SharedWeather;
+    outfit?: Outfit;
   } = {},
 ) {
+  let outfit = opts.outfit ?? DEFAULT_OUTFIT;
   const log = {
     ended: [] as string[],
     kinds: [] as string[],
@@ -88,6 +91,7 @@ function player(
   const world = {
     resort: opts.resort ?? 'les-3-vallees',
     name: () => name,
+    outfit: () => outfit,
     sample: (out: PlayerState) => {
       out.mode = 'ski';
       out.pose[0] = x;
@@ -122,7 +126,14 @@ function player(
     now,
     opts.since ?? clockNow,
   );
-  return { session, transport, log, fleet, move: (to: number) => (x = to) };
+  return {
+    session,
+    transport,
+    log,
+    fleet,
+    move: (to: number) => (x = to),
+    dress: (o: Outfit) => (outfit = o),
+  };
 }
 
 /** Advance time in frames, delivering messages each frame. */
@@ -179,7 +190,7 @@ describe('NetSession', () => {
 
     expect(a.session.connected && b.session.connected).toBe(true);
     expect(host.session.names().map((p) => p.name)).toEqual(['Host', 'Ana', 'Ben']);
-    expect(b.session.names()).toEqual([
+    expect(b.session.names().map(({ player, name, you }) => ({ player, name, you }))).toEqual([
       { player: 0, name: 'Host', you: false },
       { player: 1, name: 'Ana', you: false },
       { player: 2, name: 'Ben', you: true },
@@ -197,6 +208,30 @@ describe('NetSession', () => {
     expect(host.session.players.get(1)!.interp.latest!.pose[0]).toBe(123);
     // Nobody receives themselves.
     expect(a.session.players.has(1)).toBe(false);
+  });
+
+  it('shares what everyone wears, and changes to it', () => {
+    clockNow = 1000;
+    const hub = createHub();
+    const red = { ...DEFAULT_OUTFIT, body: 'male' as const, jacketColour: '#c92a2a' };
+    const host = player(hub, 'host', 'Host', { outfit: red });
+    const a = player(hub, 'guest', 'Ana', { outfit: { ...DEFAULT_OUTFIT, jacket: 'race' } });
+    const b = player(hub, 'guest', 'Ben');
+    const all = [host.session, a.session, b.session];
+    run(hub, all, 500);
+    expect(b.session.players.get(0)!.outfit).toEqual(red);
+    expect(b.session.players.get(1)!.outfit.jacket).toBe('race');
+    expect(host.session.players.get(1)!.outfit.jacket).toBe('race');
+    // Ana changes: she says hello again, the host passes it on.
+    a.dress({ ...DEFAULT_OUTFIT, head: 'beanie' });
+    a.session.rename();
+    run(hub, all, 300);
+    expect(b.session.players.get(1)!.outfit.head).toBe('beanie');
+    // The host changes.
+    host.dress({ ...red, body: 'classic' });
+    host.session.rename();
+    run(hub, all, 300);
+    expect(a.session.players.get(0)!.outfit.body).toBe('classic');
   });
 
   it('ends the host session for guests when the host leaves (they then take over)', () => {
