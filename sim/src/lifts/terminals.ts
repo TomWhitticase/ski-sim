@@ -23,6 +23,7 @@ import {
   Vector3,
 } from 'three/webgpu';
 
+import { STATIC_SHADOW_LAYER } from '../env/shadow-cadence';
 import type { Terminal } from '../features/types';
 
 type RGB = [number, number, number];
@@ -581,6 +582,7 @@ export function createTerminals(
   const mesh = new Mesh(geometry, createTerminalMaterial());
   mesh.name = 'lift-terminals';
   mesh.castShadow = true;
+  mesh.layers.enable(STATIC_SHADOW_LAYER); // static: casts into the cached cascade too
   mesh.receiveShadow = true;
   return { mesh, obstacles, signs };
 }

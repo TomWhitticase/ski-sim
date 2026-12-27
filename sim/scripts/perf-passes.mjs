@@ -49,6 +49,10 @@ const VARIANTS = {
     on: `sim.environment.sunLight.shadow.shadowNode.lights[0].shadow.autoUpdate = false;`,
     off: `sim.environment.sunLight.shadow.shadowNode.lights[0].shadow.autoUpdate = true;`,
   },
+  'all-cascades-frozen': {
+    on: `sim.environment.updateShadows = () => {}; for (const l of sim.environment.sunLight.shadow.shadowNode.lights) l.shadow.autoUpdate = false;`,
+    off: `delete sim.environment.updateShadows; sim.environment.sunLight.shadow.shadowNode.lights[0].shadow.autoUpdate = true;`,
+  },
   'no-far-terrain': {
     on: `sim.farTerrain.object.visible = false;`,
     off: `sim.farTerrain.object.visible = true;`,

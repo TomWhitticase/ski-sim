@@ -10,6 +10,7 @@ import {
   HemisphereLight,
   Mesh,
   MeshBasicNodeMaterial,
+  type OrthographicCamera,
   type Renderer,
   type Scene,
   SphereGeometry,
@@ -26,17 +27,29 @@ import {
 } from '../render/look';
 import { aerialHaze, HazeUniforms } from './aerial-haze';
 import {
-  type CascadeStamp,
+  type CascadeMap,
+  cascadeDepth,
+  cascadeSplits,
   cascadeStale,
   FAR_SHADOW_LAYER,
-  type ShadowView,
-  stampOf,
+  type LightBox,
+  lightBasis,
+  mapFor,
+  scaledBias,
+  sliceBox,
+  STATIC_SHADOW_LAYER,
 } from './shadow-cadence';
 import { SkyLight } from './sky-light';
 import { type SunPosition, sunPosition } from './sun-position';
 import { CLEAR, type Conditions } from './weather';
 
 const RAD = Math.PI / 180;
+/** The sun's shadow depth bias over the full `SHADOW_FAR` range (cascades scale it). */
+const SHADOW_BIAS = -0.0003;
+/** How much wider than CSM sizes them the cached cascades' maps are drawn. */
+const CACHED_WIDEN = 1.15;
+/** The deepest a cascade's shadow camera goes (m). */
+const SHADOW_FAR = 80_000;
 
 /** Unit vector toward the sun in world axes (x east, y up, z south). */
 export function sunDirection({ azimuth, elevation }: SunPosition): Vector3 {
@@ -173,8 +186,11 @@ export class Environment {
     time: Date,
     private readonly lat: number,
     private readonly lon: number,
-    /** Shadow budget (`render/quality.ts`): map size, cascades, how far they reach (m). */
-    shadows = { mapSize: 2048, cascades: 3, distance: 30_000 },
+    /**
+     * Shadow budget (`render/quality.ts`): map size, cascades, how far they reach (m), and
+     * how far the first, every-frame cascade reaches (m; 0: CSM's own split).
+     */
+    shadows = { mapSize: 2048, cascades: 3, distance: 30_000, near: 0 },
     /** For the sky light's bake; without one, the hemisphere light alone lights the shade. */
     renderer?: Renderer,
   ) {
@@ -214,16 +230,21 @@ export class Environment {
     const sunLight = this.sunLight;
     sunLight.castShadow = true;
     sunLight.shadow.mapSize.set(shadows.mapSize, shadows.mapSize);
-    sunLight.shadow.bias = -0.0003;
+    sunLight.shadow.bias = SHADOW_BIAS;
     sunLight.shadow.normalBias = 1.5;
     // Each cascade clones this camera; its depth range must span lightMargin plus the
-    // cascade's own depth, so the 500 m default is far too short.
+    // cascade's own depth, so the 500 m default is far too short. Each cascade's is then
+    // fitted to its slice as it's drawn (`fitCascade`).
     sunLight.shadow.camera.near = 1;
-    sunLight.shadow.camera.far = 80_000;
+    sunLight.shadow.camera.far = SHADOW_FAR;
+    this.nearCascade = shadows.near;
     sunLight.shadow.shadowNode = new CSMShadowNode(sunLight, {
       cascades: shadows.cascades,
       maxFar: shadows.distance,
-      mode: 'practical',
+      mode: 'custom',
+      customSplitsCallback: (cascades: number, near: number, far: number, breaks: number[]) => {
+        breaks.push(...cascadeSplits(cascades, near, far, shadows.near));
+      },
       // Ridges well outside the view still cast long shadows into it.
       lightMargin: 6000,
     });
@@ -326,67 +347,142 @@ export class Environment {
 
   /** Off: every cascade, with every caster, every frame (as before; for A/B profiling). */
   cachedShadows = true;
-  /** Far cascades re-rendered this frame (for profiling). */
+  /** Off: every cascade's shadow camera as deep as `SHADOW_FAR` (as before; for A/B). */
+  fitShadowDepth = true;
+  /** Cached cascades re-rendered this frame, and how many of each since loading (profiling). */
   farCascadesDrawn = 0;
+  readonly cascadeDraws: number[] = [];
+  /** How far the every-frame first cascade reaches (m; 0: CSM's split). */
+  private readonly nearCascade: number;
   private shadowFrame = 0;
-  private readonly cascadeStamps: (CascadeStamp | null)[] = [];
-  private readonly shadowView: ShadowView = {
-    position: new Vector3(),
-    quaternion: { x: 0, y: 0, z: 0, w: 1 },
-    fov: 0,
-    aspect: 1,
-    sun: new Vector3(),
-    frame: 0,
-  };
+  private readonly cascadeMaps: (CascadeMap | null)[] = [];
+  private readonly corners = Array.from({ length: 8 }, () => new Vector3());
+  private readonly toSun = new Vector3();
+  private slicedFov = -1;
+  private slicedAspect = 0;
+  /** Each cascade's map width as CSM sized it (cached ones are drawn wider). */
+  private readonly mapWidths: number[] = [];
 
   /**
-   * The far cascades (`shadow-cadence.ts`): only terrain and buildings cast into them, and
-   * they're re-rendered only once the view has moved or turned enough. Their cascade lights
-   * exist once the first frame has built the shadow node.
+   * The cached cascades (`shadow-cadence.ts`): only static casters, re-rendered once the
+   * slice of the view each lights leaves its map. Their cascade lights exist once the first
+   * frame has built the shadow node.
    */
   private updateShadows(camera: Camera): void {
     const node = this.sunLight.shadow.shadowNode as CSMShadowNode | null;
     const lights = node?.lights ?? [];
     this.shadowFrame++;
     this.farCascadesDrawn = 0;
-    if (!this.sunLight.castShadow || lights.length < 2) return;
+    if (!node || !this.sunLight.castShadow || lights.length < 2) return;
+    camera.updateMatrixWorld();
+    // CSM fits its slices to the camera once; refit them when the view's shape changes (the
+    // speed widening of the field of view, a resized window), or they no longer match it.
+    const persp = camera as Camera & { fov?: number; aspect?: number };
+    const fov = persp.fov ?? 0;
+    const aspect = persp.aspect ?? 1;
+    if (Math.abs(fov - this.slicedFov) > 0.25 || Math.abs(aspect - this.slicedAspect) > 1e-3) {
+      if (this.slicedFov >= 0) node.updateFrustums();
+      this.slicedFov = fov;
+      this.slicedAspect = aspect;
+      this.mapWidths.length = 0;
+    }
+    const toSun = this.toSun.copy(this.sunLight.position).normalize();
+    const basis = lightBasis(toSun);
+    const boxes = lights.map((_, i) => this.slice(node, i, camera, basis));
     if (!this.cachedShadows) {
-      for (const l of lights) {
-        l.shadow!.autoUpdate = true;
-        l.shadow!.camera.layers.set(0);
+      for (let i = 0; i < lights.length; i++) {
+        lights[i]!.shadow!.autoUpdate = true;
+        lights[i]!.shadow!.camera.layers.set(0);
+        const box = boxes[i];
+        if (box) this.fitCascade(node, i, box);
       }
-      this.cascadeStamps.length = 0;
+      this.cascadeMaps.length = 0;
       return;
     }
-    const view = this.shadowView;
-    view.position = camera.position;
-    view.quaternion = camera.quaternion;
-    const persp = camera as Camera & { fov?: number; aspect?: number };
-    view.fov = persp.fov ?? 0;
-    view.aspect = persp.aspect ?? 1;
-    (view.sun as Vector3).copy(this.sunLight.position).normalize();
-    view.frame = this.shadowFrame;
-    // At most one far cascade a frame, the one drawn longest ago (a turn makes both stale
-    // at once; drawing both in one frame was a dropped frame): the other is drawn next
-    // frame, and its old map is still right where it covers.
+    const first = boxes[0];
+    if (first) this.fitCascade(node, 0, first);
+    // At most one cached cascade a frame, the one drawn longest ago (a turn can make all of
+    // them stale at once; drawing two in one frame was a dropped frame): the others are drawn
+    // in the next frames, and their old maps are still right where they cover.
     let pick = -1;
     for (let i = 1; i < lights.length; i++) {
       const shadow = lights[i]!.shadow!;
       if (shadow.autoUpdate) {
         shadow.autoUpdate = false;
         shadow.camera.layers.set(FAR_SHADOW_LAYER);
+        // The cascade after a near one also takes the static things too small for further out.
+        if (i === 1 && this.nearCascade > 0) shadow.camera.layers.enable(STATIC_SHADOW_LAYER);
       }
-      const stamp = this.cascadeStamps[i] ?? null;
-      if (!cascadeStale(i, stamp, view)) continue;
-      const age = stamp ? view.frame - stamp.frame : Infinity;
-      const best = this.cascadeStamps[pick];
-      if (pick < 0 || age > (best ? view.frame - best.frame : Infinity)) pick = i;
+      const map = this.cascadeMaps[i] ?? null;
+      const box = boxes[i];
+      if (!box || !cascadeStale(i, map, box, toSun, this.shadowFrame)) continue;
+      const age = map ? this.shadowFrame - map.frame : Infinity;
+      const best = this.cascadeMaps[pick];
+      if (pick < 0 || age > (best ? this.shadowFrame - best.frame : Infinity)) pick = i;
     }
     if (pick > 0) {
-      lights[pick]!.shadow!.needsUpdate = true;
-      this.cascadeStamps[pick] = stampOf(view);
+      const shadow = lights[pick]!.shadow!;
+      shadow.needsUpdate = true;
+      const box = boxes[pick]!;
+      const depth = this.fitCascade(node, pick, box);
+      const cam = shadow.camera as OrthographicCamera;
+      this.cascadeMaps[pick] = mapFor(
+        box,
+        cam.right - cam.left,
+        shadow.mapSize.width,
+        node.lightMargin,
+        depth,
+        toSun,
+        this.shadowFrame,
+      );
       this.farCascadesDrawn = 1;
+      this.cascadeDraws[pick] = (this.cascadeDraws[pick] ?? 0) + 1;
     }
+  }
+
+  /** Cascade `index`'s slice of the view, in the light's frame. */
+  private slice(
+    node: CSMShadowNode,
+    index: number,
+    camera: Camera,
+    basis: ReturnType<typeof lightBasis>,
+  ): LightBox | null {
+    const frustum = node.frustums[index];
+    if (!frustum) return null;
+    const { near, far } = frustum.vertices;
+    for (let k = 0; k < 4; k++) {
+      this.corners[k]!.copy(near[k]!).applyMatrix4(camera.matrixWorld);
+      this.corners[k + 4]!.copy(far[k]!).applyMatrix4(camera.matrixWorld);
+    }
+    return sliceBox(this.corners, basis);
+  }
+
+  /**
+   * A cascade's shadow camera only as deep as its slice of the view needs (`cascadeDepth`),
+   * with the bias scaled to stay the same in metres; returns the depth. Only for a cascade
+   * drawn this frame: its map is read with the matrices it was drawn with.
+   */
+  private fitCascade(node: CSMShadowNode, index: number, box: LightBox): number {
+    const shadow = node.lights[index]!.shadow!;
+    const cam = shadow.camera as OrthographicCamera;
+    // A cached map is kept while the view moves and turns: drawn a little wider than its
+    // slice needs, so it covers the slice for longer.
+    const width = (this.mapWidths[index] ??= cam.right - cam.left) * (index ? CACHED_WIDEN : 1);
+    if (Math.abs(cam.right - cam.left - width) > 1e-3) {
+      cam.left = cam.bottom = -width / 2;
+      cam.right = cam.top = width / 2;
+      cam.updateProjectionMatrix();
+    }
+    // A cached map is kept while the view moves, so it reaches further than its slice.
+    const slack = index === 0 ? 200 : Math.max(1000, (box.maxZ - box.minZ) * 0.25);
+    const depth = this.fitShadowDepth
+      ? Math.min(SHADOW_FAR, cascadeDepth(box, node.lightMargin, slack))
+      : SHADOW_FAR;
+    if (Math.abs(cam.far - depth) < 1) return cam.far;
+    cam.far = depth;
+    cam.updateProjectionMatrix();
+    shadow.bias = scaledBias(SHADOW_BIAS, cam.near, SHADOW_FAR, cam.near, depth);
+    return depth;
   }
 
   private readonly cloudTint = new Color();
