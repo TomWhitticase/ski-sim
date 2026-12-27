@@ -24,6 +24,7 @@ from . import (
     landcover,
     minimap,
     parks,
+    piste_fit,
     pistes,
     restaurants,
     roads,
@@ -314,45 +315,95 @@ def build_features(
     }
 
 
+def overlay_factor(near_grid: Grid) -> int:
+    """Fine raster cells per overlay cell: at least as coarse as the terrain, and within
+    the GPU texture limit (`round` took 5 m / 2 m down to 2, a 4 m overlay 8251 px tall for
+    Les 3 Vallées)."""
+    fine_grid = Grid(near_grid.extent, pistes.RASTER_CELL)
+    return max(
+        math.ceil(near_grid.cell_size / pistes.RASTER_CELL - 1e-9),
+        math.ceil(max(fine_grid.width, fine_grid.height) / MAX_GRID_SIZE),
+    )
+
+
+def piste_images(runs: list[dict], shapes: list[tuple], near_grid: Grid):
+    """(fine raster, overlay, ungroomed, lookup images) for these runs' shapes."""
+    fine_grid = Grid(near_grid.extent, pistes.RASTER_CELL)
+    fine = pistes.rasterise(shapes, fine_grid, runs)
+    factor = overlay_factor(near_grid)
+    lookup_factor = round(pistes.LOOKUP_CELL / pistes.RASTER_CELL)
+    gaps = pistes.dash_gaps(shapes, runs, fine_grid)
+    return (
+        fine,
+        pistes.overlay_image(fine, runs, factor, gaps),
+        pistes.ungroomed_image(fine, runs, factor, gaps),
+        pistes.lookup_image(fine, runs, lookup_factor),
+    )
+
+
+def piste_fit_check(
+    near: np.ndarray, near_grid: Grid, runs: list[dict], images, records: list[dict]
+) -> dict:
+    """`piste_fit.measure` on the final ground for one set of overlay images."""
+    _, overlay, ungroomed, lookup = images
+    cell = pistes.RASTER_CELL * overlay_factor(near_grid)
+    return piste_fit.summary(
+        piste_fit.measure_images(
+            near, near_grid.cell_size, overlay, ungroomed, lookup, records, cell, pistes.LOOKUP_CELL
+        )
+    )
+
+
 def build_pistes(
-    frame: LocalFrame,
-    raw_dir: Path,
     near: np.ndarray,
     near_grid: Grid,
     out_dir: Path,
-    area: Area | None = None,
+    runs: list[dict],
+    shapes: list[tuple],
     feature_data: dict | None = None,
+    mapped: tuple[list[dict], list[tuple]] | None = None,
+    fit_stats: dict | None = None,
 ) -> dict:
     """Piste overlay texture, lookup grid, edge markers, run records, snow park layouts
-    (kept clear of buildings and lift lines) and floodlights."""
+    (kept clear of buildings and lift lines) and floodlights, from the fitted `runs` and
+    `shapes` (`piste_fit.fit`). With the `mapped` (unfitted) runs and shapes, the fit
+    check (`fit`) also measures them on the same ground."""
     extent = near_grid.extent
-    elements = osm.fetch_pistes(frame.bounds_in("EPSG:4326", extent), raw_dir)
-    runs, shapes = pistes.collect(elements, frame, extent, area)
 
     def ground(east: np.ndarray, north: np.ndarray) -> np.ndarray:
         return sample_bilinear(near, near_grid, east, north)
 
     fine_grid = Grid(extent, pistes.RASTER_CELL)
-    fine = pistes.rasterise(shapes, fine_grid, runs)
-    # The overlay is at least as coarse as the terrain, and within the GPU texture limit
-    # (`round` took 5 m / 2 m down to 2, a 4 m overlay 8251 px tall for Les 3 Vallées).
-    overlay_factor = max(
-        math.ceil(near_grid.cell_size / pistes.RASTER_CELL - 1e-9),
-        math.ceil(max(fine_grid.width, fine_grid.height) / MAX_GRID_SIZE),
-    )
-    lookup_factor = round(pistes.LOOKUP_CELL / pistes.RASTER_CELL)
-    gaps = pistes.dash_gaps(shapes, runs, fine_grid)
-    pistes.overlay_image(fine, runs, overlay_factor, gaps).save(
-        out_dir / "pistes-overlay.png", optimize=True
-    )
-    pistes.ungroomed_image(fine, runs, overlay_factor, gaps).save(
-        out_dir / "pistes-ungroomed.png", optimize=True
-    )
-    pistes.lookup_image(fine, runs, lookup_factor).save(
-        out_dir / "pistes-lookup.png", optimize=True
-    )
+    images = piste_images(runs, shapes, near_grid)
+    fine, overlay, ungroomed, lookup = images
+    overlay.save(out_dir / "pistes-overlay.png", optimize=True)
+    ungroomed.save(out_dir / "pistes-ungroomed.png", optimize=True)
+    lookup.save(out_dir / "pistes-lookup.png", optimize=True)
+    overlay_cell = pistes.RASTER_CELL * overlay_factor(near_grid)
     markers = pistes.edge_markers(shapes, runs, fine, fine_grid, ground)
     records = pistes.summarise(runs, ground)
+    del fine
+    fit_check = {"drawn": piste_fit_check(near, near_grid, runs, (None, *images[1:]), records)}
+    del images
+    if mapped is not None:
+        mapped_images = piste_images(*mapped, near_grid)
+        fit_check["mapped"] = piste_fit_check(
+            near, near_grid, mapped[0], mapped_images, pistes.summarise(mapped[0], ground)
+        )
+        del mapped_images
+    fit_check["fit"] = {
+        **(fit_stats or {}),
+        # Moved and narrowed runs aren't surveyed: OSM's line and the terrain set them.
+        "synthetic": True,
+        "basis": "OSM centrelines snapped within "
+        f"{piste_fit.REACH:.0f} m to skiable terrain out of ESA WorldCover forest; "
+        "edges cut back where the ground breaks away and to the graded bench",
+    }
+    log.info(
+        "Piste fit: drawn %s; as mapped %s",
+        fit_check["drawn"],
+        fit_check.get("mapped"),
+    )
     park_layouts = parks.build(runs, ground, parks.blocked(feature_data or {}))
     lights = pistes.floodlights(runs, ground)
     lit = pistes.lit_mask(runs, lights)
@@ -388,7 +439,7 @@ def build_pistes(
     )
     return {
         "file": "pistes.json",
-        "overlay": {"file": "pistes-overlay.png", "cellSize": pistes.RASTER_CELL * overlay_factor},
+        "overlay": {"file": "pistes-overlay.png", "cellSize": overlay_cell},
         # How much of the overlay's coverage is unprepared snow (same grid).
         "ungroomed": {"file": "pistes-ungroomed.png"},
         "lookup": {"file": "pistes-lookup.png", "cellSize": pistes.LOOKUP_CELL},
@@ -407,7 +458,38 @@ def build_pistes(
             "basis": "OSM piste:type=snow_park geometry, name and difficulty; terrain",
         },
         "lights": len(lights),
+        "_fit": fit_check,
     }
+
+
+def fit_pistes(
+    runs: list[dict],
+    shapes: list[tuple],
+    near: np.ndarray,
+    near_grid: Grid,
+    frame: LocalFrame | None = None,
+    raw_root: Path | None = None,
+):
+    """`piste_fit.fit` on the raw terrain (before grading) and, given the frame and the
+    source cache, WorldCover's tree cover (a run through forest is its clearing)."""
+    slope = piste_fit.slope_degrees(near, near_grid.cell_size)
+    trees = None
+    if frame is not None and raw_root is not None:
+        grid = Grid(near_grid.extent, landcover.NEAR_CELL)
+        lonlat = frame.bounds_in("EPSG:4326", grid.extent, margin=100)
+        paths = worldcover.fetch(lonlat, raw_root / "worldcover")
+        cover = landcover.fractions(paths, grid, frame)["tree"]
+
+        def trees(e, n):
+            return sample_bilinear(cover, grid, e, n)
+
+    return piste_fit.fit(
+        runs,
+        shapes,
+        lambda e, n: sample_bilinear(near, near_grid, e, n),
+        lambda e, n: sample_bilinear(slope, near_grid, e, n),
+        trees,
+    )
 
 
 def collect_airfields(frame: LocalFrame, raw_root: Path, near_grid: Grid) -> dict:
@@ -625,7 +707,11 @@ def build(resort_dir: Path, raw_root: Path, out_root: Path) -> Path:
     log.info("Grading pistes into the terrain")
     piste_elements = osm.fetch_pistes(frame.bounds_in("EPSG:4326", near_grid.extent), raw_root)
     piste_runs, piste_shapes = pistes.collect(piste_elements, frame, near_grid.extent, ours)
-    graded = grading.grade(piste_runs, near, near_grid)
+    # The runs as mapped, for the fit check, then fitted to the raw terrain (piste_fit).
+    mapped_runs, mapped_shapes = pistes.collect(piste_elements, frame, near_grid.extent, ours)
+    piste_shapes, fit_stats = fit_pistes(piste_runs, piste_shapes, near, near_grid, frame, raw_root)
+    log.info("Piste fit: %s", fit_stats)
+    graded = grading.grade(piste_runs, near, near_grid, piste_fit.corridors(piste_shapes))
     log.info(
         "Graded %d runs (%.0f km): climbing along them %.0f m -> %.0f m, max fill %.1f m",
         graded["runs"],
@@ -716,7 +802,17 @@ def build(resort_dir: Path, raw_root: Path, out_root: Path) -> Path:
         terminal_pads,
     )
     log.info("Building pistes (OpenStreetMap)")
-    pistes_meta = build_pistes(frame, raw_root, near, near_grid, out_dir, ours, feature_data)
+    pistes_meta = build_pistes(
+        near,
+        near_grid,
+        out_dir,
+        piste_runs,
+        piste_shapes,
+        feature_data,
+        (mapped_runs, mapped_shapes),
+        fit_stats,
+    )
+    piste_fit_meta = pistes_meta.pop("_fit")
     piste_records = json.loads((out_dir / "pistes.json").read_text())["pistes"]
     road_factor = round(pistes_meta["overlay"]["cellSize"] / pistes.RASTER_CELL)
     roads.raster(road_list, near_grid.extent, road_factor).save(
@@ -883,6 +979,7 @@ def build(resort_dir: Path, raw_root: Path, out_root: Path) -> Path:
         "validation": {
             "landmarks": validation,
             "pisteGrading": graded,
+            "pisteFit": piste_fit_meta,
             "nearCoverage": coverage,
             "liftClearance": clearance,
             "carrierClearance": carriers,
