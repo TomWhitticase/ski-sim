@@ -2806,6 +2806,8 @@ async function main(): Promise<void> {
       );
     }
     prof.lap('multiplayer');
+    camera.updateMatrixWorld();
+    post.setSun(environment.rays.direction, environment.rays.colour, environment.rays.strength);
     post.render(); // the scene, through the screen effects if any (render/post.ts)
     prof.lap('render');
     if (screenshotPending) {

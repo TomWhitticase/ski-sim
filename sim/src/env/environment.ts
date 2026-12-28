@@ -19,8 +19,11 @@ import {
 
 import {
   CLEAR_FOG_DENSITY,
+  godRayColour,
+  godRayStrength,
   hazeShare,
   hazeSunColour,
+  type Rgb,
   skyLightColours,
   skyShare,
   weatherFogDensity,
@@ -310,6 +313,9 @@ export class Environment {
     this.haze.colour.value.copy(this.fog.color);
     this.haze.sunDir.value.copy(sun);
     this.haze.sunColour.value.setRGB(...hazeSunColour(this.sun.elevation)).multiplyScalar(look.sun);
+    this.rays.direction.copy(sun);
+    this.rays.colour = godRayColour(this.sun.elevation);
+    this.rays.strength = godRayStrength(this.sun.elevation, look.grey, look.sun);
     if (this.skyImage) {
       // By day under a clear sky the shade is lit by the sky's image; the hemisphere light
       // keeps night (moonlight) and weather (flat light) as they were.
@@ -344,6 +350,12 @@ export class Environment {
     this.skyImage?.update(dt);
     this.updateShadows(camera);
   }
+
+  /**
+   * The god rays' sun (`render/post.ts` `setSun`): its direction, colour and 0..1 strength for
+   * the sun's height and the weather (`godRayStrength`), set with the light.
+   */
+  readonly rays = { direction: new Vector3(0, 1, 0), colour: [1, 1, 1] as Rgb, strength: 0 };
 
   /** Off: every cascade, with every caster, every frame (as before; for A/B profiling). */
   cachedShadows = true;

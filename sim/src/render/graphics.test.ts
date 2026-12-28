@@ -10,7 +10,6 @@ import {
   graphics,
   isGraphicsPreset,
   loadGraphics,
-  minTerrainDetail,
   optionsEqual,
   presetBase,
   presetFor,
@@ -18,8 +17,9 @@ import {
   sanitizeGraphics,
   saveGraphics,
   setGraphicsPreset,
+  PHONE_HIGH,
+  TERRAIN_DETAIL_PHONE,
   TERRAIN_DETAIL_TIERS,
-  terrainDetailCeiling,
   terrainDetailFor,
 } from './graphics';
 
@@ -42,8 +42,12 @@ describe('graphics presets', () => {
     expect(TERRAIN_DETAIL_TIERS.off.enabled).toBe(false);
   });
 
-  it('Low tier equals today’s mobile look (so the phone tier is unchanged)', () => {
-    expect(TERRAIN_DETAIL_TIERS.low).toEqual(MOBILE_QUALITY.terrainDetail);
+  it('the phone tier is the Default preset’s phone detail, between Low and High', () => {
+    expect(MOBILE_QUALITY.terrainDetail).toEqual(PHONE_HIGH);
+    expect(PHONE_HIGH.octaves).toBeGreaterThan(TERRAIN_DETAIL_TIERS.low.octaves);
+    expect(PHONE_HIGH.octaves).toBeLessThan(TERRAIN_DETAIL_TIERS.high.octaves);
+    expect(PHONE_HIGH.strength).toBeGreaterThan(TERRAIN_DETAIL_TIERS.low.strength);
+    expect(PHONE_HIGH.strength).toBeLessThan(TERRAIN_DETAIL_TIERS.high.strength);
   });
 
   it('Ultra is richer than High (stronger and reaching further), not just more octaves', () => {
@@ -84,11 +88,13 @@ describe('Fast is genuinely lighter than Default', () => {
       ambientOcclusion: 'off',
       bloom: 'off',
       colourGrade: 'off',
+      godRays: 'off',
     });
   });
 
   it('Default and Fancy run every screen effect', () => {
     for (const p of ['default', 'fancy'] as const) {
+      expect(GRAPHICS_PRESETS[p].godRays).toBe('on');
       expect(GRAPHICS_PRESETS[p].ambientOcclusion).toBe('on');
       expect(GRAPHICS_PRESETS[p].bloom).toBe('on');
       expect(GRAPHICS_PRESETS[p].colourGrade).toBe('on');
@@ -108,27 +114,31 @@ describe('device tier ↔ preset interaction', () => {
     expect(defaultPreset()).toBe('default');
   });
 
-  it('caps terrain detail to low on touch devices, leaves desktop uncapped', () => {
-    expect(terrainDetailCeiling(true)).toBe('low');
-    expect(terrainDetailCeiling(false)).toBe('ultra');
-    // Fancy (ultra) requested on a phone resolves to the low tier, not ultra.
-    expect(terrainDetailFor('ultra', true)).toEqual(TERRAIN_DETAIL_TIERS.low);
-    // The same request on desktop runs ultra in full.
+  it('runs each terrain-detail level a step lighter on touch devices, desktop as chosen', () => {
+    // Fancy (ultra) on a phone runs desktop's High, never Ultra.
+    expect(terrainDetailFor('ultra', true)).toEqual(TERRAIN_DETAIL_TIERS.high);
+    expect(terrainDetailFor('high', true)).toEqual(PHONE_HIGH);
+    expect(terrainDetailFor('low', true)).toEqual(TERRAIN_DETAIL_TIERS.low);
+    // The same requests on desktop run their own tiers.
     expect(terrainDetailFor('ultra', false)).toEqual(TERRAIN_DETAIL_TIERS.ultra);
+    expect(terrainDetailFor('high', false)).toEqual(TERRAIN_DETAIL_TIERS.high);
     // Fast (off) still drops detail even on a phone.
     expect(terrainDetailFor('off', true)).toEqual(TERRAIN_DETAIL_TIERS.off);
+    // Never richer on a phone than on desktop.
+    for (const level of ['off', 'low', 'high', 'ultra'] as const) {
+      expect(TERRAIN_DETAIL_PHONE[level].octaves).toBeLessThanOrEqual(
+        TERRAIN_DETAIL_TIERS[level].octaves,
+      );
+      expect(TERRAIN_DETAIL_PHONE[level].strength).toBeLessThanOrEqual(
+        TERRAIN_DETAIL_TIERS[level].strength,
+      );
+    }
   });
 
-  it('Default on a phone resolves to today’s mobile look', () => {
+  it('Default on a phone resolves to the phone tier', () => {
     expect(terrainDetailFor(GRAPHICS_PRESETS.default.terrainDetail, true)).toEqual(
       MOBILE_QUALITY.terrainDetail,
     );
-  });
-
-  it('minTerrainDetail picks the lower level either way round', () => {
-    expect(minTerrainDetail('high', 'low')).toBe('low');
-    expect(minTerrainDetail('off', 'ultra')).toBe('off');
-    expect(minTerrainDetail('ultra', 'ultra')).toBe('ultra');
   });
 
   it('Default leaves the device budget untouched (only terrain detail is set)', () => {

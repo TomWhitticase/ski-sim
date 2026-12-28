@@ -4,16 +4,30 @@ import {
   aoStrength,
   CLEAR_FOG_DENSITY,
   hazeShare,
+  GOD_RAYS,
+  godRayColour,
+  godRayStrength,
   hazeSunColour,
   lookEffects,
   type PostOptions,
   skyLightColours,
   skyShare,
+  sunOnScreen,
   weatherFogDensity,
 } from './look';
 
-const ALL: PostOptions = { ambientOcclusion: 'on', bloom: 'on', colourGrade: 'on' };
-const NONE: PostOptions = { ambientOcclusion: 'off', bloom: 'off', colourGrade: 'off' };
+const ALL: PostOptions = {
+  ambientOcclusion: 'on',
+  bloom: 'on',
+  colourGrade: 'on',
+  godRays: 'on',
+};
+const NONE: PostOptions = {
+  ambientOcclusion: 'off',
+  bloom: 'off',
+  colourGrade: 'off',
+  godRays: 'off',
+};
 const desktop = { mobile: false, webgpu: true, antialias: true };
 
 describe('lookEffects', () => {
@@ -23,9 +37,15 @@ describe('lookEffects', () => {
       ao: true,
       bloom: true,
       grade: true,
+      godRays: true,
       smaa: true,
       samples: 0,
     });
+  });
+
+  it('reads a single-sampled depth for the god rays, AO or not', () => {
+    const e = lookEffects({ ...NONE, godRays: 'on' }, desktop);
+    expect(e).toMatchObject({ post: true, ao: false, godRays: true, smaa: true, samples: 0 });
   });
 
   it('renders directly with MSAA when every effect is off', () => {
@@ -40,15 +60,28 @@ describe('lookEffects', () => {
     expect(e).toMatchObject({ post: true, ao: false, smaa: false, samples: 4 });
   });
 
-  it('gives touch devices no post passes whatever is chosen', () => {
-    const e = lookEffects(ALL, { mobile: true, webgpu: true, antialias: false });
-    expect(e).toEqual({
-      post: false,
+  it('gives touch devices the grade, bloom and god rays, never GTAO or SMAA', () => {
+    const phone = { mobile: true, webgpu: true, antialias: false };
+    expect(lookEffects(ALL, phone)).toEqual({
+      post: true,
       ao: false,
-      bloom: false,
-      grade: false,
+      bloom: true,
+      grade: true,
+      godRays: true,
       smaa: false,
       samples: 0,
+    });
+    // Fast (every effect off) is the direct render, as before.
+    expect(lookEffects(NONE, phone)).toMatchObject({ post: false, samples: 0 });
+    expect(lookEffects({ ...NONE, colourGrade: 'on' }, phone)).toMatchObject({
+      post: true,
+      bloom: false,
+      grade: true,
+    });
+    // On WebGL 2 too (most phones' fallback).
+    expect(lookEffects(ALL, { ...phone, webgpu: false })).toMatchObject({
+      post: true,
+      smaa: false,
     });
   });
 
@@ -119,5 +152,64 @@ describe('ambient occlusion strength', () => {
   it('is full by day and light at night, where lamps light the snow', () => {
     expect(aoStrength(1)).toBe(1);
     expect(aoStrength(0)).toBeCloseTo(0.3);
+  });
+});
+
+describe('god rays', () => {
+  it('are strongest with a low sun, weaker high, gone below the horizon', () => {
+    expect(godRayStrength(-3, 0)).toBe(0);
+    expect(godRayStrength(6, 0)).toBe(1);
+    expect(godRayStrength(60, 0)).toBeCloseTo(0.35, 5);
+    expect(godRayStrength(30, 0)).toBeGreaterThan(godRayStrength(60, 0));
+    expect(godRayStrength(30, 0)).toBeLessThan(godRayStrength(8, 0));
+  });
+
+  it('go under overcast or in cloud, and with a cloud on the sun', () => {
+    expect(godRayStrength(6, 1)).toBe(0);
+    expect(godRayStrength(6, 0.5)).toBe(0);
+    expect(godRayStrength(6, 0.2)).toBeGreaterThan(0);
+    expect(godRayStrength(6, 0.2)).toBeLessThan(1);
+    expect(godRayStrength(6, 0, 0)).toBe(0);
+    expect(godRayStrength(6, 0, 0.5)).toBe(0.5);
+  });
+
+  it('are warm at golden hour and white-gold high', () => {
+    const [r, g, b] = godRayColour(2);
+    expect(r).toBe(1);
+    expect(b).toBeLessThan(0.45);
+    const high = godRayColour(40);
+    expect(high[2]).toBeGreaterThan(0.8);
+    expect(g).toBeLessThan(high[1]);
+  });
+});
+
+describe('sunOnScreen', () => {
+  it('maps clip space to the screen, fully on screen', () => {
+    expect(sunOnScreen([0, 0, 1], 16 / 9)).toEqual({ u: 0.5, v: 0.5, fade: 1 });
+    const s = sunOnScreen([0.5, -1, 2], 16 / 9);
+    expect(s.u).toBeCloseTo(0.625);
+    expect(s.v).toBeCloseTo(0.25);
+    expect(s.fade).toBe(1);
+  });
+
+  it('fades the sun out past the edge, by screen heights', () => {
+    // Just past the top edge: still mostly there.
+    const near = sunOnScreen([0, 1.1, 1], 16 / 9);
+    expect(near.fade).toBeGreaterThan(0.5);
+    expect(near.fade).toBeLessThan(1);
+    // GOD_RAYS.offscreen screen heights above the top: gone.
+    const v = 1 + GOD_RAYS.offscreen;
+    expect(sunOnScreen([0, (v - 0.5) * 2, 1], 16 / 9).fade).toBe(0);
+    // Sideways, u is in widths: the same distance in heights fades the same.
+    const side = sunOnScreen([(1 + GOD_RAYS.offscreen / 2 / (16 / 9)) * 2 - 1, 0, 1], 16 / 9);
+    expect(side.fade).toBeCloseTo(
+      sunOnScreen([0, 1 + (GOD_RAYS.offscreen / 2) * 2, 1], 16 / 9).fade,
+      5,
+    );
+  });
+
+  it('has no rays from a sun behind the camera', () => {
+    expect(sunOnScreen([0, 0, -1], 1).fade).toBe(0);
+    expect(sunOnScreen([0.1, 0.2, 0], 1).fade).toBe(0);
   });
 });
