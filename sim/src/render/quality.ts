@@ -56,17 +56,24 @@ export const DESKTOP_QUALITY: Readonly<Quality> = {
   terrainDetail: { enabled: true, strength: 1, octaves: 4, fadeScale: 1 },
 };
 
+/**
+ * Phones: three 1024 px cascades over 12 km, the first a near one to 400 m drawn every frame
+ * (as desktop's 600 m one). Two cascades split by CSM put the first edge ~3 km out, ~3 m a
+ * texel, so a skier's or a tree's shadow was a blur; the near cascade is ~0.4 m a texel and
+ * draws fewer casters each frame, so it's sharper and no dearer (the other two are cached).
+ * Terrain detail is the Default preset's phone tier (`graphics.ts` `PHONE_HIGH`).
+ */
 export const MOBILE_QUALITY: Readonly<Quality> = {
   maxPixelRatio: 1.5,
   minPixelRatio: 0.75,
   antialias: false,
   shadowMapSize: 1024,
-  shadowCascades: 2,
-  shadowNear: 0,
+  shadowCascades: 3,
+  shadowNear: 400,
   shadowDistance: 12_000,
   forestDistance: 0.6,
   terrainLod: 0.6,
-  terrainDetail: { enabled: true, strength: 0.6, octaves: 2, fadeScale: 0.6 },
+  terrainDetail: { enabled: true, strength: 0.8, octaves: 3, fadeScale: 0.8 },
 };
 
 /** The budget for this device, given its pixel ratio. */

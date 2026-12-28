@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 
-import { expect, type Page, test } from '@playwright/test';
+import { devices, expect, type Page, test } from '@playwright/test';
 
 // The look (render/look.ts, render/post.ts): a fixed set of poses across the day and the
 // weather, rendered once per graphics preset, so before/after pairs of any rendering change
@@ -13,6 +13,8 @@ import { expect, type Page, test } from '@playwright/test';
 // Each image goes to <OUT>/<pose>__<variant>.png (default test-results/look; Playwright
 // clears test-results on every run, so point OUT elsewhere to keep them) and fps.json
 // records frames per second over 4 s with vsync off (1600x900, pixel ratio 1).
+// DEVICE=phone renders on an emulated iPhone 14 on its side instead (844x390 at 3x, touch:
+// the phone's quality tier), for phone before/after pairs.
 
 interface Pose {
   name: string;
@@ -79,6 +81,23 @@ const POSES: Pose[] = [
     ski: 'first-person',
     cabin: true,
   },
+  // God rays: looking toward the sun behind the Caron ridge at 16:54 (the `golden` pose),
+  // through the Méribel forest in the afternoon, a high sun at 13:00 from Cime de Caron, the
+  // golden pose under overcast and at night (none of either).
+  {
+    name: 'rays-forest',
+    query: 'at=45.3890,6.5700,1700&heading=222&pitch=6',
+    ski: 'first-person',
+    hour: 15.4,
+  },
+  { name: 'rays-high', query: 'at=45.2632,6.5610,3210&heading=185&pitch=18', hour: 13 },
+  {
+    name: 'rays-overcast',
+    query: 'at=45.2985,6.5830,2450&heading=215&pitch=5',
+    hour: 16.9,
+    weather: 'overcast',
+  },
+  { name: 'rays-night', query: 'at=45.2985,6.5830,2450&heading=215&pitch=5', hour: 21 },
   // Your own drone in third person over the village.
   {
     name: 'drone-third',
@@ -93,6 +112,16 @@ const out = process.env.OUT ?? 'test-results/look';
 const fps: Record<string, number> = {};
 
 test.skip(!process.env.LOOK, 'look review: LOOK=1 to run');
+if (process.env.DEVICE === 'phone') {
+  const { userAgent } = devices['iPhone 14'];
+  test.use({
+    userAgent,
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 3,
+    viewport: { width: 844, height: 390 },
+  });
+}
 test.use({
   launchOptions: {
     args: [

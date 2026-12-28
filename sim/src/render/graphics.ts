@@ -15,9 +15,9 @@
  * **Device tier vs preset.** `render/quality.ts` still picks the hardware budget (pixel
  * ratio, shadow maps, LOD distances, MSAA) from the device at start-up — that is adaptation,
  * not a user choice. The preset layers the *look* on top. The auto tier also picks the
- * initial preset (both tiers start on Default) and **caps** the heavy knobs so a phone is
- * never asked to run more than it should: terrain detail is capped to `low` on touch devices,
- * so Default and Fancy both resolve to today's mobile look there, while Fast still drops it.
+ * initial preset (both tiers start on Default) and **lightens** the heavy knobs so a phone is
+ * never asked to run more than it should: on touch each terrain-detail level runs a step
+ * lighter tier (`TERRAIN_DETAIL_PHONE`), and `lookEffects` leaves out GTAO and SMAA.
  *
  * **Applying.** Terrain detail is folded into the TSL terrain material when it is built
  * (`createTerrainMaterial`), so a change takes effect on the next world load, not live — the
@@ -108,7 +108,7 @@ export const TERRAIN_DETAIL_TIERS: Record<TerrainDetailLevel, TerrainDetailTier>
  * LOD and no post-processing (the direct render with MSAA). **Default** leaves every
  * render-budget knob on `full` (the device tier's own value) and runs the post stack (GTAO +
  * SMAA, bloom, grade and vignette: `render/look.ts`). **Fancy** adds the richest terrain
- * detail on top. Phones never run the post stack (`lookEffects` caps it, like terrain detail).
+ * detail on top. Phones run every effect but GTAO, and no SMAA (`lookEffects`).
  */
 export const GRAPHICS_PRESETS: Record<GraphicsPreset, GraphicsOptions> = {
   fast: {
@@ -119,6 +119,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsPreset, GraphicsOptions> = {
     ambientOcclusion: 'off',
     bloom: 'off',
     colourGrade: 'off',
+    godRays: 'off',
   },
   default: {
     terrainDetail: 'high',
@@ -128,6 +129,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsPreset, GraphicsOptions> = {
     ambientOcclusion: 'on',
     bloom: 'on',
     colourGrade: 'on',
+    godRays: 'on',
   },
   fancy: {
     terrainDetail: 'ultra',
@@ -137,6 +139,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsPreset, GraphicsOptions> = {
     ambientOcclusion: 'on',
     bloom: 'on',
     colourGrade: 'on',
+    godRays: 'on',
   },
 };
 
@@ -148,30 +151,41 @@ export const LIVE_OPTIONS: readonly (keyof GraphicsOptions)[] = [
   'ambientOcclusion',
   'bloom',
   'colourGrade',
+  'godRays',
 ];
 
-/** The highest terrain-detail level a device tier will run (the cap applied at resolve). */
-export function terrainDetailCeiling(mobile: boolean): TerrainDetailLevel {
-  return mobile ? 'low' : 'ultra';
-}
+/**
+ * What each terrain-detail level runs on a phone or tablet: one step lighter than desktop.
+ * Low is the old phone tier; High (Default) runs `PHONE_HIGH`, between it and desktop's High
+ * (3 octaves, 0.8 strength and fade: +0.3 ms at the phone resolution on an M1, ~2–3× that on a
+ * phone GPU); Ultra (Fancy) runs desktop's High (+0.5 ms there), never desktop's Ultra.
+ */
+export const PHONE_HIGH: TerrainDetailTier = {
+  enabled: true,
+  strength: 0.8,
+  octaves: 3,
+  fadeScale: 0.8,
+};
 
-/** The lower of two levels, by the `off < low < high < ultra` ordering. */
-export function minTerrainDetail(a: TerrainDetailLevel, b: TerrainDetailLevel): TerrainDetailLevel {
-  return TERRAIN_DETAIL_ORDER.indexOf(a) <= TERRAIN_DETAIL_ORDER.indexOf(b) ? a : b;
-}
+export const TERRAIN_DETAIL_PHONE: Record<TerrainDetailLevel, TerrainDetailTier> = {
+  off: TERRAIN_DETAIL_TIERS.off,
+  low: TERRAIN_DETAIL_TIERS.low,
+  high: PHONE_HIGH,
+  ultra: TERRAIN_DETAIL_TIERS.high,
+};
 
 /**
- * The concrete terrain-detail tier for a chosen level on a given device: the level, capped to
- * what the tier allows. On touch this never exceeds `low`, protecting the phone budget while
- * the far layer (which passes no detail) is unaffected.
+ * The concrete terrain-detail tier for a chosen level on a given device: desktop runs the
+ * level's own tier; touch devices run a step lighter (`TERRAIN_DETAIL_PHONE`), protecting the
+ * phone budget while the far layer (which passes no detail) is unaffected.
  */
 export function terrainDetailFor(level: TerrainDetailLevel, mobile: boolean): TerrainDetailTier {
-  return TERRAIN_DETAIL_TIERS[minTerrainDetail(level, terrainDetailCeiling(mobile))];
+  return (mobile ? TERRAIN_DETAIL_PHONE : TERRAIN_DETAIL_TIERS)[level];
 }
 
 /**
- * Lay the graphics options over a device quality budget. Terrain detail is set (capped to the
- * device). The `low` render-budget knobs *reduce* the device budget (never raise it), so Default
+ * Lay the graphics options over a device quality budget. Terrain detail is set (a step
+ * lighter on touch). The `low` render-budget knobs *reduce* the device budget (never raise it), so Default
  * (all `full`) returns the device tier unchanged and Fast is lighter on any device. These all feed
  * the renderer, shadow and LOD setup at world load, so the whole preset applies on reload.
  */
@@ -211,8 +225,8 @@ export function presetFor(options: GraphicsOptions): GraphicsPreset | null {
 
 /**
  * The preset a fresh install starts on: Default on every device. The device tier doesn't
- * change the *starting preset* — it changes the *cap* (`terrainDetailCeiling`), so Default
- * on touch resolves to today's phone look while Default on desktop is today's desktop look.
+ * change the *starting preset* — it changes what each level runs (`terrainDetailFor`), so
+ * Default on touch is the phone's own look while Default on desktop is the desktop look.
  */
 export function defaultPreset(): GraphicsPreset {
   return 'default';
@@ -253,6 +267,7 @@ export function sanitizeGraphics(
     ambientOcclusion: isSwitch(r.ambientOcclusion) ? r.ambientOcclusion : fallback.ambientOcclusion,
     bloom: isSwitch(r.bloom) ? r.bloom : fallback.bloom,
     colourGrade: isSwitch(r.colourGrade) ? r.colourGrade : fallback.colourGrade,
+    godRays: isSwitch(r.godRays) ? r.godRays : fallback.godRays,
   };
 }
 
@@ -272,7 +287,7 @@ export function presetBase(saved: unknown): GraphicsOptions {
 
 /**
  * The saved options, or the starting preset (Default) when nothing's been saved yet. A saved
- * choice is honoured on any device and capped at resolve (`terrainDetailFor`), so a
+ * choice is honoured on any device and lightened at resolve (`terrainDetailFor`), so a
  * desktop-chosen Fancy still runs safely if the same browser is later opened on a phone.
  */
 export function loadGraphics(storage: Pick<Storage, 'getItem'>): GraphicsOptions {

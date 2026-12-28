@@ -1,7 +1,7 @@
 // Measures load time and frame times at fixed camera poses, standing still or moving fast
 // along a route, against the running dev server (pnpm dev). Usage:
 //   pnpm perf [--headed] [--only name,name] [--mobile] [--glass full|light|tint] [--hub]
-//             [--graphics fast|default|fancy] [--uncapped] [--dpr N] [--labels]
+//             [--graphics fast|default|fancy] [--uncapped] [--dpr N] [--labels] [--query q]
 //             [--route drone|ski] [--speed m/s] [--seconds N] [--repeat N]
 //             [--eval "js"] [--json out.json] [--trace out.json] [--sections]
 //             [--cpuprofile out.cpuprofile] [--uploads]
@@ -12,6 +12,7 @@
 //   --uncapped no vsync or frame-rate cap, so fps above 60 compares GPU cost
 //   --dpr      the device pixel ratio (default 1; a Retina Mac is 2)
 //   --labels   every label kind and the piste colours on (a new player has them all off)
+//   --query    extra URL parameters for every pose, e.g. --query "webgl=1"
 //   --route    instead of the poses: `drone` flies a fixed route across the 3 Vallées at
 //              --speed (default 250 m/s) ~80 m above the ground; `ski` skis Mauduit
 //              (3.5 km, 1,050 m down) tucked, steered down its centreline
@@ -46,6 +47,9 @@ const POSES = {
   // answered here, nothing fetched), and the same pose with no weather.
   'sea-of-cloud': 'at=45.2760,6.5620,3500&heading=355&pitch=-12&weather=sea',
   'sea-of-cloud-clear': 'at=45.2760,6.5620,3500&heading=355&pitch=-12',
+  // A low sun over the Caron face from the village at 16:54 (`hour`: the clock, paused): the
+  // god rays' worst case, the sun on screen.
+  golden: 'at=45.2985,6.5830,2450&heading=215&pitch=5&hour=16.9',
   // Courchevel's altiport from the approach: runway paint, snowbanks, aprons, buildings.
   'courchevel-altiport': 'at=45.40096,6.63968,1965&heading=224&pitch=-3',
   // Courchevel 1850's streets and the hairpins below: the most road tiles in view.
@@ -112,6 +116,7 @@ const traceOut = arg('--trace');
 const cpuOut = arg('--cpuprofile');
 const dpr = Number(arg('--dpr') ?? 1);
 const labelsOn = process.argv.includes('--labels');
+const extraQuery = arg('--query');
 const showSections = process.argv.includes('--sections');
 const uploads = process.argv.includes('--uploads');
 const port = process.env.SIM_PORT ?? 5173;
@@ -275,13 +280,14 @@ for (let r = 0; r < repeat; r++)
       ? { 'les-3-vallees': { mode: 'past', date: '2024-01-10' } }
       : {};
     await page.goto(`http://localhost:${port}/`);
+    const hour = Number(new URLSearchParams(query).get('hour') ?? 11);
     await page.evaluate(
-      ([w, g, labels]) => {
+      ([w, g, labels, hour]) => {
         localStorage.clear();
         localStorage.setItem('ski-sim.weather', JSON.stringify(w));
         localStorage.setItem(
           'ski-sim.time-of-day',
-          JSON.stringify({ seconds: 11 * 3600, rate: 0 }),
+          JSON.stringify({ seconds: hour * 3600, rate: 0 }),
         );
         if (g) localStorage.setItem('ski-sim.display', JSON.stringify({ glass: g, uiScale: 1 }));
         if (labels)
@@ -296,12 +302,12 @@ for (let r = 0; r < repeat; r++)
             }),
           );
       },
-      [weather, glass, labelsOn],
+      [weather, glass, labelsOn, hour],
     );
     const start = Date.now();
     // A link naming no resort opens the menu: the poses are of the 3 Vallées unless they say.
     const resort = query.includes('resort=') ? '' : 'resort=les-3-vallees&';
-    const q = `${resort}${query}&prof=1${preset ? `&graphics=${preset}` : ''}`;
+    const q = `${resort}${query}&prof=1${preset ? `&graphics=${preset}` : ''}${extraQuery ? `&${extraQuery}` : ''}`;
     await page.goto(`http://localhost:${port}/?${q}`);
     await page.waitForFunction(() => (window.__sim?.frames ?? 0) > 0, null, { timeout: 90_000 });
     const firstFrame = Date.now() - start;

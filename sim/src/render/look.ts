@@ -33,6 +33,7 @@ export interface PostOptions {
   ambientOcclusion: 'off' | 'on';
   bloom: 'off' | 'on';
   colourGrade: 'off' | 'on';
+  godRays: 'off' | 'on';
 }
 
 export interface Device {
@@ -51,6 +52,8 @@ export interface LookEffects {
   bloom: boolean;
   /** Colour grade and vignette. */
   grade: boolean;
+  /** Screen-space light shafts from a sun in view (`GOD_RAYS`). */
+  godRays: boolean;
   /** SMAA on the final image (replaces MSAA when AO needs a single-sample depth buffer). */
   smaa: boolean;
   /** MSAA samples of the scene pass (0 with AO: GTAO can't read a multisampled depth). */
@@ -58,24 +61,33 @@ export interface LookEffects {
 }
 
 /**
- * The effects to run for the chosen options on this device. Phones and tablets keep the
- * direct render with no post passes whatever is chosen (their budget, like terrain detail's
- * cap). GTAO needs WebGPU: on WebGL 2 it's dropped, and the pipeline uses SMAA (a
- * multisampled pass there can't resolve its depth).
+ * The effects to run for the chosen options on this device. GTAO needs WebGPU: on WebGL 2
+ * it's dropped, and the pipeline uses SMAA (a multisampled pass there can't resolve its
+ * depth). GTAO and the god rays read the scene's depth, so with either the scene pass is
+ * single-sampled and SMAA does the edges.
+ *
+ * Phones and tablets (`Device.mobile`) run the cheap effects the player chose — the colour
+ * grade, tone mapping and vignette (one pass), the sun-only bloom (a small mip chain) and the
+ * god rays (two half-resolution passes; the march only with the sun on screen) — but never
+ * GTAO (16 depth samples a pixel plus a denoise, and its grain on a small screen) and no
+ * SMAA: their scene pass stays single-sampled with no MSAA, as the direct render was.
  */
 export function lookEffects(options: PostOptions, device: Device): LookEffects {
   const msaa = device.antialias ? 4 : 0;
-  if (device.mobile) {
-    return { post: false, ao: false, bloom: false, grade: false, smaa: false, samples: msaa };
-  }
-  const ao = options.ambientOcclusion === 'on' && device.webgpu;
   const bloom = options.bloom === 'on';
   const grade = options.colourGrade === 'on';
-  const post = ao || bloom || grade;
+  const godRays = options.godRays === 'on';
+  if (device.mobile) {
+    const post = bloom || grade || godRays;
+    const samples = godRays ? 0 : msaa;
+    return { post, ao: false, bloom, grade, godRays, smaa: false, samples };
+  }
+  const ao = options.ambientOcclusion === 'on' && device.webgpu;
+  const post = ao || bloom || grade || godRays;
   // A multisampled scene pass can't resolve its depth on WebGL 2 (blit errors): there the
   // pipeline renders single-sampled and SMAA smooths the edges, as under GTAO.
-  const single = ao || (post && !device.webgpu);
-  return { post, ao, bloom, grade, smaa: single, samples: single ? 0 : msaa };
+  const single = ao || godRays || (post && !device.webgpu);
+  return { post, ao, bloom, grade, godRays, smaa: single, samples: single ? 0 : msaa };
 }
 
 /** The exp² density `Environment` uses for a clear sky (1/m): anything above it is weather. */
@@ -214,3 +226,70 @@ export const AO = {
   /** GTAO's render scale: full resolution keeps any residual grain at pixel size. */
   resolution: 1,
 };
+
+/**
+ * God rays: screen-space light shafts (`render/post.ts`). The sky round the sun (a glow of
+ * `glow` screen heights, only where the depth buffer is empty) is smeared toward the sun in
+ * `samples` steps at `resolution` of the screen, so ridges, peaks and trees in front of it cut
+ * dark gaps and the sky between them throws bright shafts. Added in linear light before the
+ * grade, × the sun's colour × `godRayStrength`, and faded out `reach` screen heights from the
+ * sun (no veil over the snow far from it).
+ */
+export const GOD_RAYS = {
+  strength: 2.4,
+  /** × the strength over the open sky itself (it already has the sun's glow: more is a veil). */
+  sky: 0.35,
+  samples: 32,
+  resolution: 0.5,
+  /** The sky glow that feeds the rays: exp(-(d / glow)²), d in screen heights from the sun. */
+  glow: 0.16,
+  /** How far each ray reaches toward the sun (1: all the way). */
+  density: 0.85,
+  /** Each step's weight × this (later steps, nearer the sun, count less). */
+  decay: 0.965,
+  /** The shafts fade out by this many screen heights from the sun. */
+  reach: 0.9,
+  /** The sun may be up to this far off the screen's edge (in its height) and still throw rays. */
+  offscreen: 0.25,
+};
+
+/**
+ * 0..1: how strong the shafts are for the sun's height (degrees) and the weather. Strongest
+ * with a low sun (0–12°), weaker as it climbs (a high sun is rarely in view and throws short,
+ * faint shafts), gone just below the horizon; none under overcast or in cloud (`grey`, as
+ * `hazeShare` hands the haze to the fog), and × `sun` (the weather's sun light, 0 when a
+ * passing cloud is on it).
+ */
+export function godRayStrength(elevation: number, grey: number, sun = 1): number {
+  const up = smoothstep(-1.5, 2, elevation);
+  const high = lerp(1, 0.35, smoothstep(12, 45, elevation));
+  return up * high * (1 - smoothstep(0.05, 0.5, grey)) * clamp01(sun);
+}
+
+/** The shafts' colour: the sun's own, warm at golden hour (white-gold high). */
+export function godRayColour(elevation: number): Rgb {
+  const warm = 1 - smoothstep(3, 25, elevation);
+  return lerpRgb([1, 0.95, 0.86], [1, 0.68, 0.36], warm);
+}
+
+/**
+ * Where the sun is on the screen and how much of its rays to keep. `clip` is the sun's
+ * direction (any far point along it) in clip space, [x, y, w]: w ≤ 0 is behind the camera.
+ * Returns its screen uv (0..1, v up as NDC, so flip for textures with v down) and a fade that
+ * is 1 on screen and falls to 0 `GOD_RAYS.offscreen` screen heights past an edge. `aspect` is
+ * width / height.
+ */
+export function sunOnScreen(
+  clip: [number, number, number],
+  aspect: number,
+): { u: number; v: number; fade: number } {
+  const [x, y, w] = clip;
+  if (w <= 1e-6) return { u: 0.5, v: 0.5, fade: 0 };
+  const u = (x / w) * 0.5 + 0.5;
+  const v = (y / w) * 0.5 + 0.5;
+  // How far outside the screen, in screen heights (u is in widths: × aspect).
+  const ou = Math.max(0, -u, u - 1) * aspect;
+  const ov = Math.max(0, -v, v - 1);
+  const out = Math.sqrt(ou * ou + ov * ov);
+  return { u, v, fade: 1 - smoothstep(0, GOD_RAYS.offscreen, out) };
+}

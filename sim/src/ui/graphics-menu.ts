@@ -14,7 +14,6 @@ import {
   SWITCH_ORDER,
   TERRAIN_DETAIL_LABELS,
   TERRAIN_DETAIL_ORDER,
-  terrainDetailCeiling,
 } from '../render/graphics';
 import { OptionsTab } from './options-hub';
 
@@ -123,13 +122,20 @@ export class GraphicsMenu extends OptionsTab {
         SWITCH_ORDER,
         SWITCH_LABELS,
       ),
+      this.optionRow(
+        'godRays',
+        'God rays',
+        'Shafts of sunlight past ridges, peaks and trees when you look toward a low sun.',
+        SWITCH_ORDER,
+        SWITCH_LABELS,
+      ),
     );
     if (this.mobile) {
       const note = document.createElement('p');
       note.className = 'setup-hint';
-      note.textContent = `On this device terrain detail is capped at ${
-        TERRAIN_DETAIL_LABELS[terrainDetailCeiling(true)]
-      } and the screen effects are off, to keep it smooth.`;
+      note.textContent =
+        'On this device terrain detail runs a step lighter and ambient occlusion is off, to ' +
+        'keep it smooth.';
       effects.append(note);
     }
 
