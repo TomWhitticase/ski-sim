@@ -22,13 +22,15 @@ const CARVE = new Color(0.6, 0.66, 0.77); // compacted groove, catches a little 
 const SKID = new Color(0.76, 0.81, 0.89); // scraped smear, lighter
 /** A snowmobile track's trench: packed down and in its own shadow, so darker. */
 export const SLED_TRENCH = new Color(0.42, 0.48, 0.6);
+/** Where a crashing body slid: pressed in and roughed up, between a groove and a trench. */
+export const BODY_MARK = new Color(0.55, 0.6, 0.71);
 
 interface Track {
   last: Vector3 | null;
 }
 
 /** Skis leave one mark each; a snowmobile leaves its track's trench and two ski grooves. */
-export type TrackName = 'left' | 'right' | 'sled' | 'sledLeftSki' | 'sledRightSki';
+export type TrackName = 'left' | 'right' | 'sled' | 'sledLeftSki' | 'sledRightSki' | 'body';
 
 /**
  * Tracks left in the snow by each ski (or a snowmobile): a ring buffer of thin quads laid along the path,
@@ -43,6 +45,7 @@ export class SnowTrails {
     sled: { last: null },
     sledLeftSki: { last: null },
     sledRightSki: { last: null },
+    body: { last: null },
   };
   private next = 0;
   private written: number[] = [];
@@ -83,6 +86,11 @@ export class SnowTrails {
   /** Forget the current tracks (e.g. after a teleport or leaving the snow). */
   break(): void {
     for (const track of Object.values(this.tracks)) track.last = null;
+  }
+
+  /** End one track (it starts afresh where it's next extended). */
+  breakTrack(name: TrackName): void {
+    this.tracks[name].last = null;
   }
 
   /**

@@ -3,6 +3,14 @@
 // model's orientation and the skier's pose (`Stance`), so remote skiers carve, tuck,
 // plough and flip exactly as the local one does.
 
+import { Quaternion, Vector3 } from 'three/webgpu';
+
+import {
+  fromRelative,
+  type RagdollPose,
+  RELATIVE_VALUES,
+  relativeRotations,
+} from '../controls/ragdoll-pose';
 import type { Stance } from '../controls/ski-stance';
 
 export const AVATAR_MODES = [
@@ -86,7 +94,45 @@ export const Flag = {
   OnCarrier: 16,
   /** On-snow rider is on a snowboard, not skis (the model shows a board, sideways stance). */
   Snowboard: 32,
+  /**
+   * In a ragdoll crash: `position` is the pelvis and `rotation` its orientation, and the
+   * stance, extra and spirit slots carry every other body part's rotation off its parent
+   * (`RAGDOLL_SLOTS`), so others see the tumble and the get-up as it happened.
+   */
+  Ragdoll: 64,
 } as const;
+
+/** Where a ragdoll pose's relative rotations go (rotation vectors, rad; see `Flag.Ragdoll`). */
+export const RAGDOLL_SLOTS: readonly number[] = [
+  ...Array.from({ length: STANCE_SLOTS }, (_, i) => SLOT.stance + i),
+  SLOT.extra,
+  SLOT.extra + 1,
+  SLOT.spirit,
+  SLOT.spirit + 1,
+  SLOT.spirit + 2,
+  SLOT.spirit + 3,
+];
+
+const relative = new Float32Array(RELATIVE_VALUES);
+const pelvis = new Vector3();
+const pelvisQ = new Quaternion();
+
+/** A ragdoll pose into the state (`Flag.Ragdoll`): the pelvis, its orientation, the rest. */
+export function ragdollToSlots(r: RagdollPose, pose: Float32Array): number {
+  r.pelvis.toArray(pose, SLOT.position);
+  const q = r.q[0]!;
+  pose.set([q.x, q.y, q.z, q.w], SLOT.rotation);
+  relativeRotations(r, relative);
+  for (let k = 0; k < RELATIVE_VALUES; k++) pose[RAGDOLL_SLOTS[k]!] = relative[k]!;
+  return Flag.Ragdoll;
+}
+
+export function slotsToRagdoll(pose: Float32Array, out: RagdollPose): RagdollPose {
+  pelvis.fromArray(pose, SLOT.position);
+  pelvisQ.fromArray(pose, SLOT.rotation);
+  for (let k = 0; k < RELATIVE_VALUES; k++) relative[k] = pose[RAGDOLL_SLOTS[k]!]!;
+  return fromRelative(pelvis, pelvisQ, relative, out);
+}
 
 export interface PlayerState {
   /** Sender's clock when sampled (ms, performance.now()). */
@@ -285,8 +331,12 @@ export function blendPose(a: Float32Array, b: Float32Array, t: number, out: Floa
   for (let k = 0; k < 4; k++) out[r + k] = out[r + k]! / len;
 }
 
-/** Both on the same carrier, or neither on one: safe to blend between. */
+/**
+ * Both on the same carrier, or neither on one, and both in a ragdoll crash or neither (its
+ * slots mean something else): safe to blend between.
+ */
 export function sameCarrier(a: PlayerState, b: PlayerState): boolean {
+  if ((a.flags ^ b.flags) & Flag.Ragdoll) return false;
   const on = a.flags & Flag.OnCarrier;
   if (on !== (b.flags & Flag.OnCarrier)) return false;
   if (!on) return true;

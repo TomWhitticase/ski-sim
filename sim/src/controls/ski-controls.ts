@@ -32,6 +32,15 @@ import { initialStance, type Stance, updateStance } from './ski-stance';
 import { type Activity, initialMotion, updateMotion } from './ski-motion';
 import { carveIntent, keyTurnRate, STEER, type SteeringMode } from './ski-steering';
 import type { SnowContact } from '../fx/intensity';
+import { RagdollCrash } from './ragdoll-crash';
+import { rapierReady } from './ragdoll-physics';
+import {
+  createRagdollJoints,
+  createRagdollPose,
+  PART,
+  type RagdollPose,
+  ragdollJoints,
+} from './ragdoll-pose';
 
 export const EYE_HEIGHT = 1.7;
 /** How far the eye drops in a full tuck (m). */
@@ -63,6 +72,15 @@ const MAX_BALANCE_ACCEL = 1.3 * SKI.gravity;
 /** How quickly the body's balance follows changes in acceleration (1/s). */
 const BALANCE_RATE = 6;
 const ZERO = new Vector3();
+/** A crash's tumble: the feet trip and the body pitches over the way it was going (rad/s per m/s). */
+const TRIP_SPIN = 0.45;
+/** Catching an edge slams you over onto it (rad/s per m/s, and at least). */
+const EDGE_SLAM = 0.7;
+const EDGE_SLAM_MIN = 3;
+/** First person in a tumble: how much of the head's turning the view takes. */
+const RAGDOLL_VIEW = 0.55;
+/** The torso this close to the snow (m) presses a mark into it. */
+const BODY_MARK_GAP = 0.24;
 const RIDING_STANCE = initialStance();
 const RIDING_FEET = { left: { ...RIDING_STANCE.left }, right: { ...RIDING_STANCE.right } };
 /**
@@ -156,6 +174,14 @@ export class SkiControls {
   polePlant = false;
   /** Caught an edge this frame (snowboard): triggered a crash. */
   caughtEdge = false;
+  /** The ragdoll crash under way (null: skiing, or the scripted crash if Rapier isn't loaded). */
+  private crash: RagdollCrash | null = null;
+  /** Tests: catch an edge on the next frame riding a board on the snow (the real path). */
+  forceEdgeCatch = false;
+  /** Strongest body impact this frame in a ragdoll crash (m/s), else 0. */
+  ragdollImpact = 0;
+  private readonly crashJoints = createRagdollJoints();
+  private readonly viewQ = new Quaternion();
   /** Riding switch (snowboard travelling tail-first): less stable this frame. */
   switchRiding = false;
   /** How the touchdown went, if you landed this frame (flips counted). */
@@ -218,12 +244,28 @@ export class SkiControls {
 
   /** Down in the snow after a botched landing. */
   get crashed(): boolean {
-    return (this.state.crash ?? 0) > 0;
+    return (this.state.crash ?? 0) > 0 || this.crash !== null;
   }
 
-  /** Tumble to a stop (a hard landing from the air), then stand up, like a botched flip. */
-  tumble(): void {
+  /** In a ragdoll crash (tumbling or getting up), not the scripted fallback. */
+  get ragdolling(): boolean {
+    return this.crash !== null;
+  }
+
+  /** The ragdoll crash under way, if any (for tests and the HUD). */
+  get ragdoll(): RagdollCrash | null {
+    return this.crash;
+  }
+
+  /**
+   * Tumble (a hard landing from the air, thrown out of a crashed aircraft), then stand up,
+   * like a botched flip. `velocity` is the body's (default: the skier's) and `spin` any
+   * extra rotation (rad/s, world).
+   */
+  tumble(velocity?: Vector3, spin?: Vector3): void {
+    if (velocity) this.state.velocity.copy(velocity);
     this.state.crash = SKI.crashTime;
+    this.startCrash(this.state.velocity, spin);
   }
 
   /**
@@ -252,6 +294,7 @@ export class SkiControls {
     this.state.takeoffPitch = this.state.pitch;
     this.state.pitchRate = 0;
     this.state.crash = 0;
+    this.endCrash();
     this.state.edge = 0;
     this.flip = 0;
     this.tucked = false;
@@ -304,6 +347,13 @@ export class SkiControls {
    * drone's controller and drawn whole whatever the view, while you fly the drone.
    */
   showFrozen(): void {
+    if (this.crash) {
+      // Mid-crash: back on your feet where you lie, holding the controller.
+      const c = this.crash;
+      if (c.phase === 'tumble') c.yaw = this.look.yaw;
+      this.finishCrash(c);
+      this.updateCamera();
+    }
     this.skier.visible = true;
     this.model.setFirstPerson(false);
     this.model.setFlyingDrone(true);
@@ -363,6 +413,11 @@ export class SkiControls {
 
   update(dt: number, input: Input): void {
     this.look.apply(input, (80 * Math.PI) / 180);
+    if (this.crash) {
+      this.updateCrash(dt);
+      return;
+    }
+    const crashedBefore = this.crashed;
     const turn = input.turn;
     const pivot = input.down('KeyS');
     // Carving steering, on the snow and off the walls (in the air, on a rail, climbing or
@@ -454,6 +509,9 @@ export class SkiControls {
     const pole = forward && !skate;
     const wasAirborne = this.state.airborne;
     const fallSpeed = -this.state.velocity.y;
+    // What the crash, if this step brings one, carries into the ragdoll.
+    const before = this.crashVelocity.copy(this.state.velocity);
+    const pitchRate = this.state.pitchRate ?? 0;
     // Riding switch (a board going tail-first) is less stable: penalise the handling this
     // frame. Only the physics feels it; steering (turn / pivot above) is unchanged.
     this.switchRiding =
@@ -545,13 +603,34 @@ export class SkiControls {
       !this.state.airborne &&
       !this.onRail &&
       !this.crashed &&
-      catchesEdge(speed, sideslip, balanceEdge)
+      (catchesEdge(speed, sideslip, balanceEdge) || this.forceEdgeCatch)
     ) {
+      this.forceEdgeCatch = false;
       this.state.crash = SKI.crashTime;
       this.state.velocity.multiplyScalar(0.5);
       this.caughtEdge = true;
     } else {
       this.caughtEdge = false;
+    }
+    if (!crashedBefore && (this.state.crash ?? 0) > 0) {
+      // A crash: tumble on the ragdoll with the momentum it had. A botched flip keeps its
+      // rotation; a caught edge slams you over onto the edge it caught.
+      const spin = this.crashSpin.set(0, 0, 0);
+      if (this.caughtEdge) {
+        const across = Math.min(Math.abs(sideslip), speed);
+        const side = this.axis.set(Math.cos(this.skiYaw), 0, -Math.sin(this.skiYaw));
+        side.multiplyScalar(Math.sign(sideslip) || 1);
+        spin.crossVectors(UP, side).multiplyScalar(Math.max(EDGE_SLAM_MIN, EDGE_SLAM * across));
+        before.multiplyScalar(0.9);
+      } else {
+        this.axis.set(Math.cos(this.skiYaw), 0, -Math.sin(this.skiYaw));
+        spin.copy(this.axis).multiplyScalar(pitchRate);
+        before.multiplyScalar(0.85);
+      }
+      if (this.startCrash(before, spin)) {
+        this.updateCrash(0);
+        return;
+      }
     }
 
     this.landingImpact = wasAirborne && !this.state.airborne ? Math.max(0, fallSpeed) : 0;
@@ -647,6 +726,209 @@ export class SkiControls {
     shown.plant = m.plant;
     shown.counter = m.counter;
     return shown;
+  }
+
+  private readonly crashVelocity = new Vector3();
+  private readonly crashSpin = new Vector3();
+  private readonly standing: Stance = initialStance();
+
+  /**
+   * Start a ragdoll crash from the pose the model shows, moving at `velocity`, plus a trip
+   * (the feet stop and the body pitches over the way it was going) and `spin`. False if
+   * Rapier isn't loaded: the crash is then the scripted one.
+   */
+  private startCrash(velocity: Vector3, spin = ZERO): boolean {
+    const R = rapierReady();
+    if (!R || this.crash) return !!this.crash;
+    const seed = this.model.readRagdoll(createRagdollPose());
+    const flat = Math.hypot(velocity.x, velocity.z);
+    const trip = new Vector3();
+    if (flat > 0.5) {
+      trip.set(velocity.x / flat, 0, velocity.z / flat);
+      trip.crossVectors(UP, trip).multiplyScalar(TRIP_SPIN * flat);
+    }
+    trip.add(spin);
+    const terrain = this.terrain;
+    try {
+      this.crash = new RagdollCrash(
+        R,
+        {
+          height: (x, z) => terrain.height(x, z),
+          normal: (x, z, out) => surfaceNormal(terrain, x, z, out),
+          board:
+            this.discipline === 'snowboard'
+              ? { lead: this.model.boardLead, ...this.model.boardInBoot() }
+              : undefined,
+        },
+        seed,
+        velocity,
+        trip,
+        this.look.yaw,
+      );
+    } catch (e) {
+      console.warn('Ragdoll crash failed, falling back to the scripted one:', e);
+      this.crash = null;
+      return false;
+    }
+    this.tucked = false;
+    this.flip = 0;
+    this.viewQ.copy(this.camera.quaternion);
+    return true;
+  }
+
+  /** A frame of the ragdoll crash: the tumble, then the get-up, then back to skiing. */
+  private updateCrash(dt: number): void {
+    const c = this.crash!;
+    c.update(dt, (feet, yaw, out) => this.standingPose(feet, yaw, out));
+    this.ragdollImpact = c.impact;
+    const s = this.state;
+    s.position.copy(c.feet);
+    s.velocity.copy(c.velocity);
+    s.airborne = false;
+    s.crash = SKI.crashTime;
+    s.landing = undefined;
+    this.landing = null;
+    this.landingImpact = 0;
+    this.footstep = false;
+    this.polePlant = false;
+    this.caughtEdge = false;
+    this.switchRiding = false;
+    if (c.phase !== 'tumble') {
+      // Getting up: the view comes round to face downhill with the body.
+      this.look.yaw += wrapAngle(c.yaw - this.look.yaw) * Math.min(1, dt * 4);
+    }
+    if (c.phase === 'done') {
+      this.finishCrash(c);
+      this.camDt = dt;
+      this.updateCamera();
+      this.camDt = 0;
+      return;
+    }
+    // Sliding on the snow: a scrape (sound, spray), and a mark where the torso drags.
+    const speed = c.velocity.length();
+    const touching = c.phase === 'tumble' && this.bodyContact(this.markAt) < BODY_MARK_GAP;
+    Object.assign(this.contact, {
+      speed,
+      sideslip: touching ? speed : 0,
+      edge: 0,
+      onSnow: touching,
+      groomed: this.terrain.groomed?.(s.position.x, s.position.z) ?? true,
+    });
+    this.model.applyRagdoll(c.pose);
+    this.ragdollCamera(dt);
+  }
+
+  private readonly markAt = new Vector3();
+
+  /**
+   * Where the torso is nearest the snow (between the pelvis and the chest), on the snow, and
+   * how far above it (m): a crash's body mark.
+   */
+  bodyContact(out: Vector3): number {
+    const c = this.crash;
+    if (!c) return Infinity;
+    const chest = this.forward
+      .set(0, 0.28, 0)
+      .applyQuaternion(c.pose.q[PART.chest]!)
+      .add(c.pose.pelvis);
+    const a = c.pose.pelvis;
+    const ha = a.y - this.terrain.height(a.x, a.z);
+    const hb = chest.y - this.terrain.height(chest.x, chest.z);
+    out.copy(ha < hb ? a : chest);
+    out.y = this.terrain.height(out.x, out.z);
+    return Math.min(ha, hb) - 0.15;
+  }
+
+  /** The live standing pose at `feet`, facing `yaw`: where a get-up ends. */
+  private standingPose(feet: Vector3, yaw: number, out: RagdollPose): void {
+    this.state.position.copy(feet);
+    this.skiYaw = yaw;
+    this.standStance();
+    surfaceNormal(this.terrain, feet.x, feet.z, this.normal);
+    this.q.setFromUnitVectors(UP, this.normal);
+    this.qYaw.setFromAxisAngle(UP, yaw);
+    this.skier.position.copy(feet);
+    this.skier.quaternion.copy(this.q).multiply(this.qYaw);
+    this.inverse.copy(this.skier.quaternion).invert();
+    this.bodyUp.set(0, 1, 0).applyQuaternion(this.inverse);
+    this.model.apply(this.standing, this.bodyUp);
+    this.model.readRagdoll(out);
+  }
+
+  /** Standing still on the skis (or the board). */
+  private standStance(): Stance {
+    const st = Object.assign(this.standing, initialStance());
+    if (this.discipline === 'snowboard') {
+      const feet = boardFeet(this.boardGeo, 0, false, 0);
+      st.left = feet.left;
+      st.right = feet.right;
+    }
+    return st;
+  }
+
+  /** Up and facing downhill: skiing again, standing still. */
+  private finishCrash(c: RagdollCrash): void {
+    this.crash = null;
+    c.dispose();
+    const s = this.state;
+    s.position.copy(c.feet);
+    s.velocity.set(0, 0, 0);
+    s.yaw = c.yaw;
+    this.skiYaw = c.yaw;
+    this.look.yaw = c.yaw;
+    s.crash = 0;
+    surfaceNormal(this.terrain, c.feet.x, c.feet.z, this.normal);
+    s.pitch = slopePitch(c.yaw, this.normal);
+    s.takeoffPitch = s.pitch;
+    s.pitchRate = 0;
+    s.edge = 0;
+    this.flip = 0;
+    const st = this.standStance();
+    Object.assign(this.stance, st, { left: { ...st.left }, right: { ...st.right } });
+    Object.assign(this.motion, initialMotion());
+    this.prevVelocity.set(0, 0, 0);
+    this.accel.set(0, 0, 0);
+    this.bodyUp.set(0, 1, 0);
+    this.ragdollImpact = 0;
+    Object.assign(this.contact, { speed: 0, sideslip: 0, edge: 0, onSnow: true });
+  }
+
+  /** Stop any ragdoll crash now (a teleport, a new mode). */
+  private endCrash(): void {
+    this.crash?.dispose();
+    this.crash = null;
+  }
+
+  /**
+   * The camera in a ragdoll crash. Chase: orbiting the pelvis. First person: at the head,
+   * taking some of its turning (all of it would be sickening), smoothed.
+   */
+  private ragdollCamera(dt: number): void {
+    const c = this.crash!;
+    const pelvis = c.pose.pelvis;
+    this.com.copy(pelvis);
+    if (this.view === 'first-person') {
+      const j = ragdollJoints(c.pose, this.crashJoints);
+      const headQ = c.pose.q[PART.head]!;
+      this.camera.position.set(0, 0.05, -0.08).applyQuaternion(headQ).add(j.origins[PART.head]!);
+      this.euler.set(this.look.pitch, this.look.yaw, 0);
+      const target = this.q.setFromEuler(this.euler).slerp(headQ, RAGDOLL_VIEW);
+      this.viewQ.slerp(target, dt > 0 ? 1 - Math.exp(-10 * dt) : 1);
+      this.camera.quaternion.copy(this.viewQ);
+    } else {
+      const chase = CHASE_DISTANCE * cameraSettings.chaseDistance;
+      const elevation = 0.25 - this.look.pitch;
+      const back = chase * Math.cos(elevation);
+      const cam = this.camera.position;
+      cam.set(
+        pelvis.x + Math.sin(this.look.yaw) * back,
+        pelvis.y + 0.3 + chase * Math.sin(elevation),
+        pelvis.z + Math.cos(this.look.yaw) * back,
+      );
+      cam.y = Math.max(cam.y, this.terrain.height(cam.x, cam.z) + 1);
+      this.camera.lookAt(pelvis);
+      this.viewQ.copy(this.camera.quaternion);
+    }
   }
 
   private updateCamera(): void {

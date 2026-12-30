@@ -13,7 +13,14 @@ import type { RideControls } from '../lifts/ride';
 import { emptyPose, wingPose } from '../controls/wing-controls';
 import type { WingRig } from '../controls/wing-model';
 import type { WingState } from '../controls/wing-physics';
-import { type AvatarMode, Flag, type PlayerState, SLOT, stanceToSlots } from './codec';
+import {
+  type AvatarMode,
+  Flag,
+  type PlayerState,
+  ragdollToSlots,
+  SLOT,
+  stanceToSlots,
+} from './codec';
 
 export interface AvatarSources {
   fly: FlyControls;
@@ -91,7 +98,10 @@ export function sampleAvatar(mode: AvatarMode, src: AvatarSources, out: PlayerSt
     put(SLOT.position, root.position);
     put(SLOT.velocity, mode === 'ski' ? src.ski.velocity : src.ride.velocity);
     putRotation(root.quaternion);
-    putModel(src.ski.model);
+    const ragdoll = mode === 'ski' ? src.ski.model.lastRagdoll : null;
+    if (ragdoll)
+      out.flags |= ragdollToSlots(ragdoll, pose); // tumbling or getting up
+    else putModel(src.ski.model);
     if (src.ski.isSnowboard) out.flags |= Flag.Snowboard;
     if (mode === 'ride' && src.ride.onCarrier) {
       // Where you sit on the carrier, so others draw you on theirs (not interpolated).

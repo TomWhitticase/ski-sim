@@ -721,9 +721,14 @@ test('flying into the mountain: a crash, then on your skis where it stopped', as
       .position;
     return { x: p.x, z: p.z };
   });
-  // A couple of seconds later you're thrown clear onto your skis right there, standing,
-  // and the plane's gone back to its airfield: nothing moves you anywhere else.
+  // A couple of seconds later you're thrown clear, tumbling onto the snow right there (a
+  // ragdoll crash), and get up: nothing moves you anywhere else.
   await expect.poll(() => mode(page), { timeout: 30_000 }).toBe('SKI');
+  await page.waitForFunction(
+    () => !(window.__sim as unknown as { ski: { crashed: boolean } }).ski.crashed,
+    null,
+    { timeout: 15_000 },
+  );
   const feet = await page.evaluate(() => {
     const s = (
       window.__sim as unknown as {
@@ -732,7 +737,7 @@ test('flying into the mountain: a crash, then on your skis where it stopped', as
     ).ski;
     return { x: s.feet.x, z: s.feet.z, speed: s.speed };
   });
-  expect(Math.hypot(feet.x - hit.x, feet.z - hit.z)).toBeLessThan(15);
+  expect(Math.hypot(feet.x - hit.x, feet.z - hit.z)).toBeLessThan(25);
   expect(feet.speed).toBeLessThan(0.5);
   // The wreck stays where it stopped, smoking, and can't be flown again.
   const wreck = await page.evaluate(() => {

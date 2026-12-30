@@ -755,3 +755,63 @@ test('others see your helicopter and plane, rotor and prop turning, and hear the
   await guest.screenshot({ path: 'test-results/views/multiplayer-guest-plane.png' });
   expect(errors).toEqual([]);
 });
+
+test("a friend's crash: the guest sees the host tumble as a ragdoll, then get up", async ({
+  context,
+}) => {
+  test.setTimeout(240_000);
+  const errors: string[] = [];
+  const host = await open(context, HOST_AT, errors);
+  await host.keyboard.press('KeyN');
+  const modal = host.locator('#mp-panel');
+  await setName(host, 'Alice');
+  await modal.locator('.mp-host').click();
+  await expect(modal.locator('.mp-code')).toHaveText(/^[A-Z2-9]{6}$/);
+  const code = (await modal.locator('.mp-code').textContent())!;
+  const guest = await open(context, `${GUEST_AT}&join=${code}`, errors);
+  await guest.keyboard.press('KeyN');
+  await expect(guest.locator('#mp-panel .mp-status')).toHaveText('Connected');
+  await setName(guest, 'Bob');
+  for (const page of [guest, host]) {
+    await page.locator('#menu-back').click();
+    await page.locator('#resume').click();
+  }
+  await expect.poll(() => sim(guest, (s) => s.multiplayer.debug.dots.length)).toBe(1);
+  await host.waitForFunction(() =>
+    (window.__sim as unknown as { ragdollReady(): boolean }).ragdollReady(),
+  );
+
+  // The host is thrown over at speed, heading east, past the guest's view.
+  await host.evaluate(() => {
+    const s = (
+      window.__sim as unknown as {
+        ski: {
+          tumble(v: unknown): void;
+          velocity: { clone(): { set(x: number, y: number, z: number): unknown } };
+        };
+      }
+    ).ski;
+    s.tumble(s.velocity.clone().set(7, 3, 0));
+  });
+  type Seen = { player: number; pelvis: { x: number; y: number; z: number } }[];
+  const seen = () =>
+    sim(guest, (s) => (s.multiplayer.debug as unknown as { ragdolls: Seen }).ragdolls);
+  await expect.poll(async () => (await seen()).length, { timeout: 5000 }).toBe(1);
+  await guest.waitForTimeout(500);
+  await guest.screenshot({ path: 'test-results/views/multiplayer-guest-ragdoll.png' });
+  // The guest's copy is where the host's ragdoll is (~100 ms behind).
+  const there = (await seen())[0]!.pelvis;
+  const here = await host.evaluate(() => {
+    const c = (
+      window.__sim as unknown as {
+        ski: { ragdoll: { pose: { pelvis: { x: number; y: number; z: number } } } | null };
+      }
+    ).ski.ragdoll;
+    return c ? { ...c.pose.pelvis } : null;
+  });
+  expect(here).not.toBeNull();
+  expect(Math.hypot(there.x - here!.x, there.y - here!.y, there.z - here!.z)).toBeLessThan(1.5);
+  // Up again: no longer drawn as a ragdoll.
+  await expect.poll(async () => (await seen()).length, { timeout: 15_000 }).toBe(0);
+  expect(errors).toEqual([]);
+});
