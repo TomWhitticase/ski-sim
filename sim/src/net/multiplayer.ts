@@ -234,6 +234,7 @@ export class Multiplayer {
       modes: this.remote.modes,
       seated: this.remote.seated,
       worn: this.remote.worn,
+      ragdolls: this.remote.ragdolls,
     };
   }
 

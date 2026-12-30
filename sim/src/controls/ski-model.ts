@@ -32,9 +32,31 @@ import {
 } from './board-stance';
 import { DEFAULT_BOARD_SETUP, type BoardSetup } from './discipline';
 import { headGeometries } from './skier-head';
+import {
+  ANKLE_HEIGHT,
+  FIST,
+  FOREARM,
+  HEAD_POSITION,
+  PALM_REACH,
+  POLE_TIP,
+  SHIN,
+  THIGH,
+  UPPER_ARM,
+} from './skeleton';
 import { HumanBody, type HumanKind, type SkierTargets } from './human-body';
 import { DEFAULT_OUTFIT, type Outfit, garmentColour, garmentsFor, jacketColour } from './outfit';
 import { type BodyPose, SkierBody } from './skier-body';
+import {
+  bootFrame,
+  copyRagdollPose,
+  createRagdollJoints,
+  createRagdollPose,
+  PART,
+  POLE_REL,
+  poseFromJoints,
+  type RagdollPose,
+  ragdollJoints,
+} from './ragdoll-pose';
 import { gearMaterial, mergeParts, place, shared } from './skier-gear';
 import { DEFAULT_SETUP, type SkiDimensions, type SkiSetup, skiDimensions } from './ski-setup';
 import type { SkiPose, Stance } from './ski-stance';
@@ -634,7 +656,112 @@ export class SkierModel {
 
   /** `up`: the direction the body balances along, in the skier's (slope-aligned) frame. */
   apply(stance: Stance, up: Vector3 = Y_AXIS): void {
+    this.lastRagdoll = null;
     this.applyPose(stance, up);
+    if (this.human?.isReady) this.poseHuman();
+  }
+
+  /** The ragdoll pose last shown (`applyRagdoll`), or null while posed from a stance. */
+  lastRagdoll: RagdollPose | null = null;
+  private readonly ragdollLocal = createRagdollPose();
+  private readonly ragdollJoints = createRagdollJoints();
+
+  /**
+   * The ragdoll pose this model shows after its last `apply`, placed by the root's world
+   * transform (to seed a crash from, or blend out of one into).
+   */
+  readRagdoll(out: RagdollPose): RagdollPose {
+    this.root.updateMatrixWorld();
+    const position = this.root.getWorldPosition(new Vector3());
+    const q = this.root.getWorldQuaternion(new Quaternion());
+    const headQ = this.chest.quaternion.clone().multiply(this.head.quaternion);
+    return poseFromJoints(
+      position,
+      q,
+      this.joints,
+      headQ,
+      [this.skis.left.group.quaternion, this.skis.right.group.quaternion],
+      out,
+    );
+  }
+
+  /** Which boot the board is strapped to first (0 left, 1 right). */
+  get boardLead(): 0 | 1 {
+    return this.ridingRegular ? 0 : 1;
+  }
+
+  /** The deck's frame in the lead boot's frame, and its size (for the ragdoll). */
+  boardInBoot(): { position: Vector3; q: Quaternion; length: number; width: number } {
+    const geo = this.boardGeo;
+    const q = qa(Y_AXIS, -footYaw(geo.angleFront, this.ridingRegular));
+    const position = new Vector3(0, 0, geo.half).applyQuaternion(q);
+    return { position, q, length: this.boardSetup.length / 100, width: geo.halfWidth * 2 };
+  }
+
+  /**
+   * Show a ragdoll pose (world): the root at the pelvis, turned with it, every joint by
+   * forward kinematics from the parts' orientations, the boots and skis (or the board) rigid
+   * on the shins and the poles in the fists. Both bodies, classic and MakeHuman, follow.
+   */
+  applyRagdoll(pose: RagdollPose): void {
+    this.lastRagdoll = copyRagdollPose(pose, this.lastRagdoll ?? createRagdollPose());
+    this.root.position.copy(pose.pelvis);
+    this.root.quaternion.copy(pose.q[PART.pelvis]!);
+    const inv = scratchQ.copy(pose.q[PART.pelvis]!).invert();
+    const local = this.ragdollLocal;
+    local.pelvis.set(0, 0, 0);
+    for (let i = 0; i < pose.q.length; i++) local.q[i]!.copy(inv).multiply(pose.q[i]!);
+    const fk = ragdollJoints(local, this.ragdollJoints);
+    const j = this.joints;
+    j.pelvis.set(0, 0, 0);
+    j.pelvisQ.identity();
+    j.chestQ.copy(local.q[PART.chest]!);
+    this.chest.position.set(0, 0, 0);
+    this.chest.quaternion.copy(j.chestQ);
+    this.chest.updateMatrix();
+    this.head.quaternion.copy(j.chestQ).invert().multiply(local.q[PART.head]!);
+    this.flyingDrone = false;
+    this.controller.root.visible = false;
+    const board = this.snowboard && !this.stowed;
+    this.board.visible = board;
+    const poles = !this.snowboard && !this.stowed && !this.poleless;
+    for (const p of this.skiParts) p.visible = !this.snowboard && !this.stowed;
+    const rigs = [this.skis.left, this.skis.right];
+    for (let i = 0; i < 2; i++) {
+      j.hips[i]!.copy(fk.origins[PART.thighL + i]!);
+      j.knees[i]!.copy(fk.origins[PART.shinL + i]!);
+      j.ankles[i]!.copy(fk.ankles[i]!);
+      j.shoulders[i]!.copy(fk.origins[PART.upperArmL + i]!);
+      j.elbows[i]!.copy(fk.origins[PART.forearmL + i]!);
+      const rig = rigs[i]!;
+      bootFrame(local, fk, i as 0 | 1, rig.group.quaternion, rig.group.position);
+      rig.group.updateMatrix();
+      rig.cuff.rotation.set(0, 0, 0);
+      const hand = fk.hands[i]!;
+      const pole = this.poles[i]!;
+      pole.visible = poles;
+      if (poles) {
+        pole.position.copy(hand);
+        pole.quaternion.copy(local.q[PART.forearmL + i]!).multiply(POLE_REL);
+        pole.updateMatrix();
+        j.palms[i]!.copy(FIST).applyMatrix4(pole.matrix);
+        j.hands[i] = (j.hands[i] ?? new Quaternion()).copy(pole.quaternion);
+      } else {
+        const toElbow = scratchV.copy(j.elbows[i]!).sub(hand).normalize();
+        j.palms[i]!.copy(hand).addScaledVector(toElbow, -PALM_REACH);
+        j.hands[i] = null;
+      }
+    }
+    if (board) {
+      const lead = rigs[this.boardLead]!;
+      const deck = this.boardInBoot();
+      this.board.quaternion.copy(lead.group.quaternion).multiply(deck.q);
+      this.board.position
+        .copy(deck.position)
+        .applyQuaternion(lead.group.quaternion)
+        .add(lead.group.position);
+    }
+    this.body.pose(j);
     if (this.human?.isReady) this.poseHuman();
   }
 
@@ -1396,8 +1523,6 @@ function poleGripGeometry(): BufferGeometry {
 const BOOT_SOLE = UNDERFOOT + 0.026;
 /** The default jacket: deep teal. */
 const JACKET = 0x0b7285;
-/** The code-built head on the chest. */
-const HEAD_POSITION = new Vector3(0, 0.67, -0.01);
 /**
  * The code-built head's anchors (head-local m, `skier-head.ts`): the eyes' height (the
  * goggles' middle), the skull's top under the helmet, its half-width above the eyes and the
@@ -1405,11 +1530,9 @@ const HEAD_POSITION = new Vector3(0, 0.67, -0.01);
  */
 const HELMET_DROP = 0.013;
 const FIT = { eyes: -0.002, crown: 0.094, halfWidth: 0.072, forehead: -0.084, margin: 1.03 };
-const ANKLE_HEIGHT = 0.2; // ankle joint above the base of the ski, inside the boot
 /** Lowest a gloved hand goes above the snow, and a pole tip (m); pole grip to tip. */
 const HAND_CLEARANCE = 0.42;
 const TIP_CLEARANCE = 0.06;
-const POLE_TIP = 1.15;
 /** The cuff's hinge (the ankle rivets), in the ski's frame; the cuff's built-in lean. */
 const CUFF_PIVOT = new Vector3(0, ANKLE_HEIGHT, 0.03);
 const CUFF_LEAN = 0.18;
@@ -1442,10 +1565,6 @@ function pushOut(p: Vector3, a: Vector3, b: Vector3, r: number): number {
   return dist - r;
 }
 
-const THIGH = 0.43;
-const SHIN = 0.42;
-const UPPER_ARM = 0.3;
-const FOREARM = 0.28;
 /** Least crouch on the snow: ankles, knees and hips always a little flexed (athletic stance). */
 const ATHLETIC_CROUCH = 0.22;
 /**
@@ -1461,10 +1580,6 @@ const ANG_KNEES = 0.7;
 /** How far the head rolls back toward level against the body's roll (share, and at most). */
 const HEAD_LEVEL = 0.8;
 const HEAD_ROLL_MAX = 0.45;
-/** Where the fist sits on the pole grip (pole frame). */
-const FIST = new Vector3(0, 0.03, -0.006);
-/** A bare hand's palm, this far on from where the arm reaches (m). */
-const PALM_REACH = 0.03;
 /** A hand on a grip pulled down on the inside of a turn, per unit of `Stance.lean` (m). */
 const GRIP_PULL = 0.35;
 /** The torso capsule's axis and the hips' centre, in the chest's frame squashed round (see `keepOut`). */

@@ -44,7 +44,8 @@ import { FlyControls } from './controls/fly-controls';
 import { surfaceNormal } from './controls/ski-physics';
 import { skidAmount, sprayRate, trailWidth } from './fx/intensity';
 import { SnowSpray } from './fx/snow-spray';
-import { SLED_TRENCH, SnowTrails } from './fx/snow-trails';
+import { BODY_MARK, SLED_TRENCH, SnowTrails } from './fx/snow-trails';
+import { loadRapier, rapierReady, warmUpCost } from './controls/ragdoll-physics';
 import { canLaunchGlider, GliderControls } from './controls/glider-controls';
 import { AircraftControls, type AircraftTerrain, BOARD_RANGE } from './controls/aircraft-controls';
 import { approachCue, landingEnds } from './controls/approach-guide';
@@ -2234,6 +2235,10 @@ async function main(): Promise<void> {
   let entered = false;
   play = (choice, auto = false) => {
     sound.start(); // audio may only start from a user gesture
+    // Ragdoll crashes: Rapier's WASM loads now, in the background, once the world is up
+    // (until then, and if it can't load, crashes are the scripted tumble). ?ragdoll=0 keeps
+    // them scripted.
+    if (new URLSearchParams(location.search).get('ragdoll') !== '0') void loadRapier();
     if (choice && (!entered || allowed('teleport'))) startAt(choice);
     entered = true;
     // Straight from loading there's no click to capture the mouse with: the world shows,
@@ -2298,6 +2303,8 @@ async function main(): Promise<void> {
       parks,
       groundHeight,
       input,
+      ragdollReady: () => rapierReady() !== null,
+      ragdollWarmUp: () => warmUpCost,
     });
   // ?prof=1: per-frame timings by system for scripts/perf.mjs (`window.__sim.prof`), and a
   // hook run at the start of every frame so a script can fly or steer along a route.
@@ -2323,6 +2330,9 @@ async function main(): Promise<void> {
   let crashNoted = false;
   const airWind = new Vector3();
   let wasGrinding = false;
+  /** Time until a ragdoll impact may thump again (s); impacts under this make none (m/s). */
+  let bodyThumpWait = 0;
+  const RAGDOLL_THUMP = 2.5;
   /** Motor hum near stations; sheave clacks as your carrier rolls over each tower. */
   const updateLiftSound = () => {
     const p = whereAmI();
@@ -2465,7 +2475,20 @@ async function main(): Promise<void> {
       sled.forward(fxSlide).negate();
       const powder = contact.groomed ? 0 : 160 * Math.min(1, contact.speed / 10);
       spray.emit(fxMid, fxSlide, sled.velocity, 700 * sled.slip + powder + sprayRate(contact), dt);
+    } else if (mode === 'ski' && ski.ragdolling) {
+      // A crash: a body-wide mark where the torso slides on the snow, and the snow it throws.
+      trails.breakTrack('left');
+      trails.breakTrack('right');
+      if (contact?.onSnow && contact.speed > 0.6 && ski.bodyContact(fxMid) < Infinity) {
+        surfaceNormal({ height: snowHeight }, fxMid.x, fxMid.z, fxNormal);
+        trails.extend('body', fxMid, fxNormal, 0.5, skidAmount(contact), BODY_MARK);
+        fxSlide.set(ski.velocity.x, 0, ski.velocity.z).normalize();
+        spray.emit(fxMid, fxSlide, ski.velocity, 0.6 * sprayRate(contact), dt);
+      } else {
+        trails.breakTrack('body');
+      }
     } else if (tracking) {
+      trails.breakTrack('body');
       ski.skiPositions(fxLeft, fxRight);
       fxMid.copy(fxLeft).add(fxRight).multiplyScalar(0.5);
       surfaceNormal({ height: snowHeight }, fxMid.x, fxMid.z, fxNormal);
@@ -2543,6 +2566,12 @@ async function main(): Promise<void> {
       sound.thump(ski.landingImpact * (ski.isSnowboard ? 1.3 : 1));
     // Catching an edge slams the board (and you) into the snow.
     if (mode === 'ski' && ski.caughtEdge) sound.thump(6);
+    // A ragdoll crash: a thump each time the body hits the snow hard (not every bounce).
+    bodyThumpWait = Math.max(0, bodyThumpWait - dt);
+    if (mode === 'ski' && ski.ragdollImpact > RAGDOLL_THUMP && bodyThumpWait === 0) {
+      sound.thump(Math.min(8, 1.5 + ski.ragdollImpact * 1.2));
+      bodyThumpWait = 0.14;
+    }
     // Rails: a clank as you get on (harder dropping onto it), then the grind.
     const grinding = mode === 'ski' && ski.onRail;
     if (grinding && !wasGrinding) sound.railHit(ski.landingImpact / 5 + ski.contact.speed / 20);
@@ -2606,8 +2635,9 @@ async function main(): Promise<void> {
           // Too hard: a tumble on the snow, then on your feet.
           partyHud.notify(touch.stalled ? 'Crashed · stalled in' : 'Crashed · hard landing');
           sound.thump(8);
+          const into = glider.velocity.clone(); // the sink too, not just along the slope
           setMode('ski');
-          ski.tumble();
+          ski.tumble(into);
         } else {
           if (touch) sound.thump(touch.sink);
           setMode('ski');
@@ -2619,9 +2649,11 @@ async function main(): Promise<void> {
           // Into the ground: a crash, then on your feet where you hit, at rest.
           partyHud.notify(touch.sink > 30 ? 'Crashed · no canopy' : 'Crashed · hard landing');
           sound.thump(8);
+          // The ragdoll takes the impact (capped: forgiving), the skier none of it.
+          const into = skydiver.velocity.clone();
           skydiver.velocity.set(0, 0, 0);
           setMode('ski');
-          ski.tumble();
+          ski.tumble(into);
         } else if (touch) {
           sound.thump(touch.sink);
           setMode('ski'); // running on, with the canopy's momentum
@@ -2654,7 +2686,12 @@ async function main(): Promise<void> {
         // there, smoking, and its airfield has another.
         ctl.wrecked = false;
         crashNoted = false;
+        const wreck = ctl.root.position.clone();
         setMode('ski');
+        // Thrown clear: out of the door, away from the wreck, tumbling onto the snow.
+        const away = ski.feet.clone().sub(wreck).setY(0);
+        if (away.lengthSq() < 1e-4) away.set(1, 0, 0);
+        ski.tumble(away.normalize().multiplyScalar(4.5).setY(3.5));
         ctl.leaveWreck(); // smoking where it stopped, never to fly again
         fleet.take(null, ctl.type.id); // its airfield has one again
         persistPose();

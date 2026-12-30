@@ -21,7 +21,8 @@ import { emptyPose } from '../controls/wing-controls';
 import { poseWing, type WingRig } from '../controls/wing-model';
 import { initialStance } from '../controls/ski-stance';
 import { createSnowmobile, type SnowmobileParts } from '../controls/snowmobile-model';
-import { createState, Flag, SLOT, slotsToStance } from './codec';
+import { createState, Flag, SLOT, slotsToRagdoll, slotsToStance } from './codec';
+import { blendRagdollPose, copyRagdollPose, createRagdollPose } from '../controls/ragdoll-pose';
 import type { Player } from './session';
 
 /** Name tags hide beyond this (m). */
@@ -31,6 +32,10 @@ const TAG_HEIGHT = 2.4;
 const GLIDER_TAG_HEIGHT = 9;
 const AIRCRAFT_TAG_HEIGHT = 4.5;
 const OCCLUSION_SAMPLES = 32;
+/** Into and out of a ragdoll crash, the pose blends over this long (s). */
+const RAGDOLL_IN = 0.15;
+const RAGDOLL_OUT = 0.3;
+const smooth = (t: number) => t * t * (3 - 2 * t);
 const grip = new Matrix4();
 const gripQ = new Quaternion();
 
@@ -223,7 +228,7 @@ class RemoteAvatar {
       skier.setSnowboard((flags & Flag.Snowboard) !== 0);
       skier.setStowed((flags & Flag.Stowed) !== 0);
       skier.setFlyingDrone(spirit);
-      skier.apply(this.stance, this.up);
+      this.poseSkier(skier, (flags & Flag.Ragdoll) !== 0, dt);
     } else if (glider) {
       this.poseWing(glider, this.stance);
       glider.pilot.setFlyingDrone(spirit);
@@ -266,6 +271,60 @@ class RemoteAvatar {
     }
     this.head.copy(this.position);
     this.head.y += tagHeight;
+  }
+
+  private readonly ragdollTarget = createRagdollPose();
+  private readonly ragdollFrom = createRagdollPose();
+  private readonly ragdollShown = createRagdollPose();
+  private readonly ragdollLive = createRagdollPose();
+  private wasRagdoll = false;
+  /** Shown tumbling in a ragdoll crash: the pelvis as drawn here, else null (tests). */
+  get tumbling(): { x: number; y: number; z: number } | null {
+    if (!this.wasRagdoll) return null;
+    const p = this.ragdollShown.pelvis;
+    return { x: p.x, y: p.y, z: p.z };
+  }
+  /** How far into (tumbling) or out of (skiing again) a ragdoll crash the blend is (0–1). */
+  private ragdollBlend = 1;
+
+  /**
+   * Their skier from the stance, or tumbling as sent in a ragdoll crash, blending briefly
+   * into and out of it.
+   */
+  private poseSkier(skier: SkierModel, ragdoll: boolean, dt: number): void {
+    if (ragdoll) {
+      slotsToRagdoll(this.state.pose, this.ragdollTarget);
+      if (!this.wasRagdoll) {
+        skier.readRagdoll(this.ragdollFrom);
+        this.ragdollBlend = 0;
+      }
+      this.ragdollBlend = Math.min(1, this.ragdollBlend + dt / RAGDOLL_IN);
+      blendRagdollPose(
+        this.ragdollFrom,
+        this.ragdollTarget,
+        smooth(this.ragdollBlend),
+        this.ragdollShown,
+      );
+      skier.applyRagdoll(this.ragdollShown);
+    } else {
+      if (this.wasRagdoll) {
+        copyRagdollPose(this.ragdollShown, this.ragdollFrom);
+        this.ragdollBlend = 0;
+      }
+      skier.apply(this.stance, this.up);
+      if (this.ragdollBlend < 1) {
+        this.ragdollBlend = Math.min(1, this.ragdollBlend + dt / RAGDOLL_OUT);
+        skier.readRagdoll(this.ragdollLive);
+        blendRagdollPose(
+          this.ragdollFrom,
+          this.ragdollLive,
+          smooth(this.ragdollBlend),
+          this.ragdollShown,
+        );
+        skier.applyRagdoll(this.ragdollShown);
+      }
+    }
+    this.wasRagdoll = ragdoll;
   }
 
   /**
@@ -476,6 +535,16 @@ export class RemotePlayers {
   /** What each player is doing (ski, glide, sled...), for tests. */
   get modes(): string[] {
     return [...this.avatars.values()].filter((a) => a.visible).map((a) => a.state.mode);
+  }
+
+  /** Seen players tumbling in a ragdoll crash, with their pelvis as drawn here (tests). */
+  get ragdolls(): { player: number; pelvis: { x: number; y: number; z: number } }[] {
+    const out: { player: number; pelvis: { x: number; y: number; z: number } }[] = [];
+    for (const a of this.avatars.values()) {
+      const p = a.visible ? a.tumbling : null;
+      if (p) out.push({ player: a.player, pelvis: p });
+    }
+    return out;
   }
 
   /** What each seen player's skier wears as drawn here (body, garments shown), for tests. */
