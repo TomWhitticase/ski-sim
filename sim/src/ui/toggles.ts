@@ -495,7 +495,7 @@ export function createEntries(d: ToggleDeps): Entry[] {
       id: 'tab-wardrobe',
       label: 'Wardrobe',
       hint: 'What your skier wears: body, jacket, trousers, helmet, colours',
-      icon: 'ski',
+      icon: 'wardrobe',
       synonyms: ['outfit', 'clothes', 'jacket', 'helmet', 'beanie', 'character', 'avatar'],
       ...tab('wardrobe'),
     },

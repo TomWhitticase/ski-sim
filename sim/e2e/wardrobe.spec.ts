@@ -7,6 +7,8 @@ import { allowFrameHold, startWhileOthersHold } from './frame-hold';
 // by the party. Screens go to test-results/views/wardrobe-*.png.
 
 const LAKE = 'at=45.28856,6.5752,2417.2&heading=90&pitch=-5';
+/** The host's player colour (player 0, `PLAYER_COLOURS`). */
+const PLAYER_ONE = '#e8402f';
 
 type Sim = {
   ski: {
@@ -105,7 +107,21 @@ test.describe('desktop', () => {
     await page.screenshot({ path: 'test-results/views/wardrobe-classic.png' });
     await tab.locator('[data-choice="body"] [data-value="male"]').click();
 
-    // Done closes it; a reload remembers it.
+    // Done closes it; opened again, the preview draws again (it was blank: the freed
+    // renderer's canvas can't give out a second WebGL context, so each opening gets a new one).
+    await tab.locator('.modal-close').click();
+    await expect(tab).toBeHidden();
+    await page.locator('#open-wardrobe').click();
+    await previewDrawn(page, 'male');
+    // Another tab and back, and Esc and again.
+    await page.locator('#options [data-tab="opt-camera"]').click();
+    await page.locator('#options [data-tab="opt-wardrobe"]').click();
+    await previewDrawn(page, 'male');
+    await page.keyboard.press('Escape');
+    await expect(tab).toBeHidden();
+    await page.locator('#open-wardrobe').click();
+    await previewDrawn(page, 'male');
+    await page.screenshot({ path: 'test-results/views/wardrobe-reopened.png' });
     await tab.locator('.modal-close').click();
     await expect(tab).toBeHidden();
     await page.reload();
@@ -224,6 +240,11 @@ test('the party sees what you wear', async ({ context }) => {
   await expect(host.locator('#mp-panel .mp-code')).toHaveText(/^[A-Z2-9]{6}$/);
   const code = (await host.locator('#mp-panel .mp-code').textContent())!;
   await host.locator('#menu-back').click();
+  // In a party the preview's jacket is your player colour, as you're seen (it was teal).
+  await host.locator('#pause-wardrobe').click();
+  await host.locator('#opt-wardrobe [data-choice="jacketColour"] [data-value="player"]').click();
+  await expect(host.locator('#opt-wardrobe canvas')).toHaveAttribute('data-jacket', PLAYER_ONE);
+  await host.locator('#opt-wardrobe .modal-close').click();
   await host.locator('#resume').click();
 
   const guest = await open(`at=45.28856,6.5749,2417.2&heading=90&pitch=-3&join=${code}`, 'Bob');
@@ -269,9 +290,12 @@ test.describe('phone', () => {
     expect((await outfit(page)).gloves).toBe('#d6336c');
     await tab.locator('.modal-body').evaluate((b) => (b.scrollTop = 0));
     await page.screenshot({ path: 'test-results/views/wardrobe-phone.png' });
-    // Landscape too.
+    // Landscape too: the preview, its label included, fits beside the choices.
     await page.setViewportSize({ width: 844, height: 390 });
     await page.waitForTimeout(400);
+    const lab = (await tab.locator('.wardrobe-preview .lab').boundingBox())!;
+    const body = (await tab.locator('.modal-body').boundingBox())!;
+    expect(lab.y + lab.height).toBeLessThanOrEqual(body.y + body.height);
     await page.screenshot({ path: 'test-results/views/wardrobe-phone-landscape.png' });
   });
 });
