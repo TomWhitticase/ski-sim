@@ -310,7 +310,7 @@ test('holding R looks behind: first person turns round, third person views you f
         camera: import('three').PerspectiveCamera;
         ski: { feet: V };
       };
-      const d = s.camera.getWorldDirection(new (s.camera.position.constructor as never)());
+      const d = s.camera.getWorldDirection(s.camera.position.clone());
       const c = s.camera.position;
       return { cam: { x: c.x, y: c.y, z: c.z }, dir: { x: d.x, z: d.z }, feet: s.ski.feet };
     });
