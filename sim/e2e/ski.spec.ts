@@ -296,3 +296,52 @@ test('camera motion: off, the chase camera stays level; on, it rolls into a carv
   await page.screenshot({ path: 'test-results/views/ski-camera-motion.png' });
   expect(rolled).toBeGreaterThan(1);
 });
+
+test('holding R looks behind: first person turns round, third person views you from in front', async ({
+  page,
+}) => {
+  await start(page, SLOPE);
+  await page.keyboard.press('KeyF'); // onto the snow
+  await page.waitForTimeout(800);
+  type V = { x: number; y: number; z: number };
+  const sample = () =>
+    page.evaluate(() => {
+      const s = window.__sim as unknown as {
+        camera: import('three').PerspectiveCamera;
+        ski: { feet: V };
+      };
+      const d = s.camera.getWorldDirection(new (s.camera.position.constructor as never)());
+      const c = s.camera.position;
+      return { cam: { x: c.x, y: c.y, z: c.z }, dir: { x: d.x, z: d.z }, feet: s.ski.feet };
+    });
+  const dot = (a: { x: number; z: number }, b: { x: number; z: number }) =>
+    (a.x * b.x + a.z * b.z) / Math.hypot(a.x, a.z) / Math.hypot(b.x, b.z);
+
+  // First person (the config's seed).
+  const fp = await sample();
+  await page.keyboard.down('KeyR');
+  await page.waitForTimeout(250);
+  const fpBack = await sample();
+  await page.screenshot({ path: 'test-results/views/look-behind-first.png' });
+  await page.keyboard.up('KeyR');
+  expect(dot(fp.dir, fpBack.dir)).toBeLessThan(-0.95); // half round
+  // Still at your eyes (not swung anywhere): over your feet.
+  expect(Math.hypot(fpBack.cam.x - fpBack.feet.x, fpBack.cam.z - fpBack.feet.z)).toBeLessThan(0.5);
+  await page.waitForTimeout(250);
+  expect(dot(fp.dir, (await sample()).dir)).toBeGreaterThan(0.95); // let go: back again
+
+  // Third person: in front of the skier, looking back at them.
+  await page.keyboard.press('KeyV');
+  await page.waitForTimeout(500);
+  const chase = await sample();
+  await page.keyboard.down('KeyR');
+  await page.waitForTimeout(250);
+  const front = await sample();
+  await page.screenshot({ path: 'test-results/views/look-behind-third.png' });
+  await page.keyboard.up('KeyR');
+  const fromFeet = (s: typeof chase) => ({ x: s.cam.x - s.feet.x, z: s.cam.z - s.feet.z });
+  expect(dot(fromFeet(chase), fromFeet(front))).toBeLessThan(-0.9); // the other side of you
+  expect(dot(front.dir, { x: -fromFeet(front).x, z: -fromFeet(front).z })).toBeGreaterThan(0.9);
+  await page.waitForTimeout(250);
+  expect(dot(fromFeet(chase), fromFeet(await sample()))).toBeGreaterThan(0.9); // behind again
+});

@@ -41,6 +41,7 @@ import {
   soundLevels,
 } from './audio/levels';
 import { FlyControls } from './controls/fly-controls';
+import { LOOK_BEHIND_KEY, lookBehind } from './controls/look-behind';
 import { surfaceNormal } from './controls/ski-physics';
 import { skidAmount, sprayRate, trailWidth } from './fx/intensity';
 import { SnowSpray } from './fx/snow-spray';
@@ -2625,6 +2626,11 @@ async function main(): Promise<void> {
           f.z + Math.cos(a) * Math.cos(e) * dist,
         );
         camera.lookAt(f.x, f.y + 1.0, f.z);
+      }
+      // Holding R looks behind (not in the drone, where R is "Ski from here"): first
+      // person turns round, third person swings in front looking back at you.
+      if (mode !== 'fly' && !worldMap.isOpen && input.down(LOOK_BEHIND_KEY)) {
+        lookBehind(camera, view === 'first-person' ? null : whereAmI(), groundHeight);
       }
       if (mode === 'glide' && landed) {
         const touch = glider.landing;
