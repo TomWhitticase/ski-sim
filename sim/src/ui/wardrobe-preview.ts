@@ -17,16 +17,21 @@ import {
   WebGPURenderer,
 } from 'three/webgpu';
 
-import type { Outfit } from '../controls/outfit';
+import { jacketColour, type Outfit } from '../controls/outfit';
 import { SkierModel } from '../controls/ski-model';
 import { initialStance } from '../controls/ski-stance';
+
+/** The narrowest width / height that shows the skis whole from the standard distance. */
+const FIT_ASPECT = 0.85;
 
 export async function createPreview(
   canvas: HTMLCanvasElement,
   outfit: Outfit,
+  /** Your party colour (null: the default teal), for a jacket in the player colour. */
+  player: string | null,
   /** Still on show? (The tab or hub closed: stop and free the renderer.) */
   alive: () => boolean,
-): Promise<{ dispose(): void; dress(o: Outfit): void }> {
+): Promise<{ dispose(): void; dress(o: Outfit): void; setPlayerColour(c: string | null): void }> {
   // WebGL keeps the preview off the world's WebGPU device (a second one would compete).
   const renderer = new WebGPURenderer({ canvas, antialias: true, alpha: true, forceWebGL: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -52,7 +57,8 @@ export async function createPreview(
   const skier = new SkierModel();
   skier.lodViewer = camera.position;
   skier.setOutfit(outfit);
-  skier.setJacket(null);
+  let playerColour = player;
+  skier.setJacket(player);
   scene.add(skier.root);
   const stance = { ...initialStance(), crouch: 0.15 };
 
@@ -89,6 +95,11 @@ export async function createPreview(
       size.set(w, h, 0);
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
+      // Frame the whole skier, skis and all, in any shape of panel: a narrow one (an upright
+      // tablet, a landscape phone's column) backs the camera off so the skis aren't cut.
+      const back = 5.4 * Math.max(1, FIT_ASPECT / camera.aspect);
+      camera.position.set(0, 0.88 + 0.42 * (back / 5.4), back);
+      camera.lookAt(0, 0.88, 0);
       camera.updateProjectionMatrix();
     }
     skier.root.rotation.y = yaw;
@@ -98,6 +109,7 @@ export async function createPreview(
     // For tests: frames drawn, and whether the body it shows is the one asked for.
     canvas.dataset.frames = String(Number(canvas.dataset.frames ?? 0) + 1);
     canvas.dataset.body = skier.human ? (skier.human.isReady ? skier.human.kind : '') : 'classic';
+    canvas.dataset.jacket = jacketColour(skier.currentOutfit, playerColour) ?? 'teal';
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
@@ -110,9 +122,14 @@ export async function createPreview(
     canvas.removeEventListener('pointerup', up);
     canvas.removeEventListener('pointercancel', up);
     renderer.dispose();
+    skier.human?.dispose();
   }
   return {
     dispose,
     dress: (o) => skier.setOutfit(o),
+    setPlayerColour: (c) => {
+      playerColour = c;
+      skier.setJacket(c);
+    },
   };
 }

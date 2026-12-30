@@ -202,6 +202,33 @@ describe.each(['female', 'male'] as const)('MakeHuman skier (%s)', (body) => {
     m.setFirstPerson(false);
     expect(m.human!.root.visible).toBe(true);
   });
+
+  it('only our gloves under its sleeves; the classic sleeves back in first person', async () => {
+    const m = await dressed({ body });
+    m.apply(initialStance());
+    // Ours, fatter than its own, poked out through them and ringed the gauntlet in dark.
+    expect(m.body.sleevesShown).toBe(false);
+    m.setFirstPerson(true);
+    expect(m.body.sleevesShown).toBe(true);
+    m.setFirstPerson(false);
+    m.setOutfit({ ...m.currentOutfit, body: 'classic' });
+    expect(m.body.sleevesShown).toBe(true);
+  });
+
+  it('gathers its cuffs into our gauntlets', async () => {
+    const m = await dressed({ body, jacket: 'shell' });
+    m.apply(initialStance());
+    m.root.updateMatrixWorld(true);
+    // The sleeve's verts on the (cut-off) hand bone are drawn in round the wrist.
+    let hands = 0;
+    m.human!.root.traverse((o) => {
+      if (/^(mixamorig[:_]?)?(left|right)hand$/i.test(o.name)) {
+        hands++;
+        expect(o.scale.x).toBeLessThan(0.6);
+      }
+    });
+    expect(hands).toBe(2);
+  });
 });
 
 function headQ(m: SkierModel) {

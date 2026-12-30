@@ -531,6 +531,8 @@ export class SkierModel {
   private showBody(): void {
     const human = this.humanShown;
     if (this.human) this.human.root.visible = human && !this.firstPerson;
+    // Under a MakeHuman jacket only our gloves show (its sleeves end in their gauntlets).
+    this.body.setSleeves(!human || this.firstPerson);
     if (!human) {
       this.body.upper.visible = !this.firstPerson;
       this.body.forearms.visible = !this.firstPerson || !this.snowboard;

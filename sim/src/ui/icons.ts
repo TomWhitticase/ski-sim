@@ -67,6 +67,10 @@ export const ICONS = {
     '<path d="M12 21s-6-6.5-6-11a6 6 0 0112 0c0 4.5-6 11-6 11z"/><path d="M10 10h4M12.5 8l1.5 2-1.5 2"/>',
   ),
   ski: svg('<path d="M5 20L17 3M9 21L21 4"/><path d="M4 19l2 2M8 20l2 2"/>'),
+  // A coat hanger (the Wardrobe).
+  wardrobe: svg(
+    '<path d="M10 6.5a2 2 0 113 1.9c-.6.3-1 .8-1 1.5V11"/><path d="M12 11l-9 6.5h18z"/>',
+  ),
   camera: svg('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>'),
   screenshot: svg(
     '<path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4"/><circle cx="12" cy="12" r="3"/>',

@@ -12,6 +12,7 @@ import {
 import { OptionsTab } from './options-hub';
 
 type Choice = { value: string; label: string };
+type Preview = { dispose(): void; dress(o: Outfit): void; setPlayerColour(c: string | null): void };
 type Key = keyof Outfit;
 
 /**
@@ -24,7 +25,9 @@ export class WardrobeMenu extends OptionsTab {
   private outfit: Outfit;
   private readonly groups = new Map<Key, HTMLElement>();
   private readonly hint: HTMLElement;
-  private preview: { dispose(): void; dress(o: Outfit): void } | null = null;
+  private preview: Preview | null = null;
+  /** Your player colour in a party (null: the default teal), which the preview's jacket takes. */
+  private player: string | null = null;
   private previewing: Promise<void> | null = null;
 
   constructor(
@@ -94,6 +97,12 @@ export class WardrobeMenu extends OptionsTab {
     this.render();
   }
 
+  /** Your party colour (null outside a party): the preview shows the jacket you'll wear. */
+  setPlayerColour(colour: string | null): void {
+    this.player = colour;
+    this.preview?.setPlayerColour(colour);
+  }
+
   get current(): Outfit {
     return { ...this.outfit };
   }
@@ -130,11 +139,17 @@ export class WardrobeMenu extends OptionsTab {
 
   private async startPreview(): Promise<void> {
     if (this.preview || this.previewing) return;
-    const canvas = this.el.querySelector<HTMLCanvasElement>('.wardrobe-preview canvas');
-    if (!canvas) return;
+    const old = this.el.querySelector<HTMLCanvasElement>('.wardrobe-preview canvas');
+    if (!old) return;
+    // A fresh canvas each time: the last one's WebGL context was lost when its renderer was
+    // freed, and a canvas never gives out a second one (the preview stayed blank on reopening).
+    const canvas = old.cloneNode(false) as HTMLCanvasElement;
+    delete canvas.dataset.frames;
+    delete canvas.dataset.body;
+    old.replaceWith(canvas);
     this.previewing = import('./wardrobe-preview')
       .then(async ({ createPreview }) => {
-        const p = await createPreview(canvas, this.outfit, () => {
+        const p = await createPreview(canvas, this.outfit, this.player, () => {
           const alive = this.isOpen;
           if (!alive) this.preview = null;
           return alive;

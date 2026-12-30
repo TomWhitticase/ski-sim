@@ -1,4 +1,14 @@
-import { abs, attribute, float, min, mix, uniform } from 'three/tsl';
+import {
+  abs,
+  attribute,
+  float,
+  min,
+  mix,
+  normalLocal,
+  positionLocal,
+  select,
+  uniform,
+} from 'three/tsl';
 import {
   Bone,
   BufferAttribute,
@@ -94,6 +104,10 @@ const enum Region {
   Jacket = 1,
   Pants = 2,
   Gloves = 3,
+  /** The dark band at a sleeve's end (fixed colour, but a sleeve: see `setSleeves`). */
+  Cuff = 4,
+  /** A glove's gauntlet (the gloves' colour), let out over a MakeHuman sleeve. */
+  Gauntlet = 5,
 }
 interface Tint {
   rgb: RGB;
@@ -105,6 +119,8 @@ const T_PANTS = tint(PANTS, Region.Pants);
 const T_DARK = tint(DARK);
 const T_GLOVE = tint(GLOVE, Region.Gloves);
 const T_ACCENT = tint(ACCENT);
+const T_CUFF = tint(DARK, Region.Cuff);
+const T_GAUNTLET = tint(GLOVE, Region.Gauntlet);
 
 /** Up to two bone influences (the rest are zero). */
 type Weights = [number, number, number, number]; // bone a, weight a, bone b, weight b
@@ -468,7 +484,7 @@ function buildBody(): { geometry: [BufferGeometry, BufferGeometry, BufferGeometr
         b,
         w: chainWeights(s, joints),
         part: s < L - 1e-6 ? Part.Upper : Part.Forearms,
-        tint: () => ((s + next) / 2 > sleeveEnd - 0.04 ? T_DARK : T_JACKET),
+        tint: () => ((s + next) / 2 > sleeveEnd - 0.04 ? T_CUFF : T_JACKET),
       };
     });
     loft(out, rings, 18, {
@@ -509,7 +525,7 @@ function buildBody(): { geometry: [BufferGeometry, BufferGeometry, BufferGeometr
         b: r * 0.9,
         w: [fore, 1, fore, 0] as Weights,
         part: Part.Forearms,
-        tint: () => T_GLOVE,
+        tint: () => T_GAUNTLET,
       })),
       16,
       {
@@ -612,7 +628,15 @@ function buildBody(): { geometry: [BufferGeometry, BufferGeometry, BufferGeometr
  * The gauntlet of a glove: radius at the sleeve end and at the wrist, length (m); its centre
  * this far from the palm's centre up the forearm, and the sleeve tucked this far into it.
  */
-export const GAUNTLET = { top: 0.058, bottom: 0.04, length: 0.085, centre: 0.07, sleeve: 0.09 };
+export const GAUNTLET = {
+  top: 0.058,
+  bottom: 0.04,
+  length: 0.085,
+  centre: 0.07,
+  sleeve: 0.09,
+  /** How far the gauntlet is let out over a MakeHuman sleeve (m). */
+  over: 0.012,
+};
 
 const GLOVE_GEOMETRY = {
   palm: new SphereGeometry(1, 14, 10),
@@ -664,6 +688,7 @@ export class SkierBody {
   private readonly jacket = uniform(new Color(0x0b7285));
   private readonly pants = uniform(new Color(0x25282c));
   private readonly gloves = uniform(new Color(0x353a40));
+  private readonly sleeves = uniform(true);
   private readonly rest: Rest[];
   /** Each limb's last bend axis, for a straight limb whose IK plane is undefined. */
   private readonly bendAxes: Vector3[] = [X, X, X.clone().negate(), X.clone().negate()].map((v) =>
@@ -687,11 +712,18 @@ export class SkierBody {
     // One weight per region (exactly 1 on its own code, 0 on the others).
     const w = (k: number) => float(1).sub(min(abs(t.a.sub(k)), float(1)));
     this.material.colorNode = t.rgb
-      .mul(w(Region.Fixed))
+      .mul(w(Region.Fixed).add(w(Region.Cuff)))
       .add(this.jacket.mul(w(Region.Jacket)))
       .add(this.pants.mul(w(Region.Pants)))
-      .add(this.gloves.mul(w(Region.Gloves)));
+      .add(this.gloves.mul(w(Region.Gloves).add(w(Region.Gauntlet))));
     this.material.roughnessNode = mix(float(0.85), float(0.62), w(Region.Jacket));
+    // Sleeves off (a MakeHuman jacket's sleeves are worn over our gloves): the jacket and its
+    // cuff band aren't drawn. Only the forearms mesh has any once the torso's hidden.
+    this.material.maskNode = this.sleeves.or(w(Region.Jacket).add(w(Region.Cuff)).lessThan(0.5));
+    // …and the gauntlets are let out to go over those sleeves, which are wider than ours.
+    this.material.positionNode = positionLocal.add(
+      normalLocal.mul(w(Region.Gauntlet).mul(select(this.sleeves, float(0), float(GAUNTLET.over)))),
+    );
     const make = (g: BufferGeometry, name: string) => {
       const m = new SkinnedMesh(g, this.material);
       m.name = name;
@@ -721,6 +753,19 @@ export class SkierBody {
 
   setGloves(colour: string | number): void {
     this.gloves.value.set(colour);
+  }
+
+  /**
+   * Whether the forearms' sleeves (jacket colour and the dark cuff band) are drawn. Off under a
+   * MakeHuman body, whose own sleeves end in our gloves' gauntlets: ours, fatter than theirs,
+   * poked out through them and showed a dark ring over the gauntlet.
+   */
+  setSleeves(on: boolean): void {
+    this.sleeves.value = on;
+  }
+
+  get sleevesShown(): boolean {
+    return this.sleeves.value as boolean;
   }
 
   /** Pose every bone from the joints. */

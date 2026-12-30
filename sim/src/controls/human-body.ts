@@ -57,6 +57,9 @@ const HEIGHT = 1.83;
 export const LOD_FAR = 60;
 const LOD_NEAR = 55;
 
+/** How far a sleeve's cuff (its part on the hand bone) is drawn in round the wrist. */
+const CUFF_GATHER = 0.4;
+
 /** Where the camera is (set each frame), for choosing near or far meshes. */
 export const humanViewer = new Vector3();
 
@@ -429,6 +432,9 @@ export class HumanBody {
           bone.quaternion.copy(qA.invert().multiply(desired));
         }
         if (role === 'hips' && desired) this.placeHips(info, desired, t, parentWorld);
+        // The cuffs gathered into our gloves' gauntlets: what of a sleeve is skinned to the
+        // (cut-off) hand is drawn in, so a wide one (the shell's) doesn't poke out through them.
+        if (role === 'handL' || role === 'handR') bone.scale.setScalar(CUFF_GATHER);
       }
       bone.updateMatrix();
       info.world.multiplyMatrices(parentWorld, bone.matrix);

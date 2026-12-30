@@ -1945,6 +1945,15 @@ body.touch .swatch {
   }
 }
 
+/* A short screen (a phone on its side): the preview stays beside the choices but no taller
+   than the panel shows, so the skier and its label aren't cut off. */
+@media (max-height: 500px) and (min-width: 761px) {
+  .wardrobe-preview {
+    height: calc(100dvh - 170px);
+    min-height: 180px;
+  }
+}
+
 .option-group {
   display: flex;
   flex-direction: column;

@@ -1406,6 +1406,7 @@ async function main(): Promise<void> {
       },
       setJacket: (colour) => {
         for (const model of ownModels()) model.setJacket(colour);
+        wardrobe.setPlayerColour(colour);
       },
       outfit: () => outfit,
       roomChanged: () => {
